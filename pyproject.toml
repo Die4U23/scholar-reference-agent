@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scholar-reference-agent"
+version = "0.1.0"
+description = "Audit how later papers cite a scholar's representative works."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+scholar-reference-agent = "scholar_reference_agent.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["scholar_reference_agent*"]

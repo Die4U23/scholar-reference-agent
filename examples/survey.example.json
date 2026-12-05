@@ -1,0 +1,19 @@
+{
+  "scholar": {
+    "name": "授课老师姓名",
+    "affiliation": "授课老师所属机构"
+  },
+  "scope": {
+    "start_date": "2015-01-01",
+    "end_date": "2026-12-05",
+    "sources": ["openalex", "semantic_scholar", "arxiv"],
+    "work_selection": "匹配目标学者，优先与调研重点相关、贡献清晰且有可追踪被引记录的论文",
+    "citation_selection": "去重后按可获取全文、调研方向和初步影响线索排序，兼顾年份",
+    "max_representative_works": 2,
+    "max_candidates_per_work": 20,
+    "max_full_text_checks_per_work": 8,
+    "max_requests": 100,
+    "max_model_calls": 30
+  },
+  "focus": "明确正面评价、方法采用、资源复用与工作扩展"
+}
