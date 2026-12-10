@@ -9,8 +9,9 @@ from ..config import has_text
 from .contexts import (ContextSource, QuoteSpan, envelope, normalize_fragment, normalize_locator,
                        normalize_record, original_quote, pair, validate_document)
 from .authors import AuthorVerifier, author_checks, candidate_signatures
-from .semantics import SUPPORT, classify, condition_applies
-from .models import LABELS, Model
+from .offline import settings as experimental_settings
+from .semantics import DESCRIPTIONS, SUPPORT, candidate_claims, classify, condition_applies
+from .models import LABELS, Model, OpenAICompatibleModel
 
 
 @dataclass
@@ -59,9 +60,14 @@ def read_anchor(raw: dict, by_id: dict) -> Anchor:
 
 ENDORSEMENT = re.compile(
     r"\b(?:endors(?:e[sd]?|ing|ement)|personally|prof(?:essor)?\.?\s+[A-Z]|"
-    r"(?:supports?|praises?|recommends?)\s+(?:the\s+)?(?:target|method|work))\b"
+    r"(?:supports?|praises?|recommends?)\s+(?:(?:the|this|that)\s+)?(?:target|method|work)|"
+    r"(?:highly|strongly|enthusiastically)\s+(?:recommend\w*|prais\w*|support\w*|approv\w*))\b"
+    r"|\b(?:(?:lead|first|corresponding|senior) author|dr\.?\s+\w+|prof(?:essor)?\.?\s+\w+)"
+    r".{0,48}\b(?:recommend\w*|prais\w*|support\w*|approv\w*|speaks? highly|gave high praise)\b"
     r"|背书|(?:个人|本人|亲自)(?:强烈|公开|明确)?(?:推荐|支持|认可|肯定|赞同)"
-    r"|(?:教授|院士|博士|老师|专家|学者|先生|女士).{0,24}(?:推荐|支持|认可|肯定|赞同|盛赞|称赞)"
+    r"|(?:教授|院士|博士|老师|专家|学者|先生|女士|第一作者|通讯作者|主要作者|负责人)"
+    r".{0,32}(?:推荐|支持|认可|肯定|赞同|盛赞|称赞|高度评价|评价很高)"
+    r"|(?:给予|给出|给了).{0,4}高度评价|强烈推荐"
     r"|以个人(?:身份|名义)", re.I)
 
 # These checks concern the direction of a measurement, independent of its subject area.
@@ -73,6 +79,52 @@ MEASUREMENT_DIRECTIONS = (
 )
 
 
+NUMBER = r"[+-]?\d+(?:\.\d+)?"
+NUMBERS = re.compile(rf"(?<![\d.]){NUMBER}(?![\d.])")
+# An unsupported translation can still be reported as the verified source quote.
+DETAIL_TERMS = {
+    "微弱": r"weak|faint", "衍射环": r"diffraction rings?",
+    "重建准确率": r"reconstruction accuracy|accuracy for (?:weak |faint )?diffraction rings?",
+    "重建": r"reconstruct\w*", "准确率": r"accuracy|accurate", "精确率": r"precision",
+    "误差": r"error", "噪声": r"noise", "主题": r"topics?", "建模": r"model(?:l)?ing",
+    "主题数": r"topics?", "定性": r"qualitativ\w*", "定量": r"quantitativ\w*",
+    "数据集": r"dataset", "信息量": r"informative|information", "混合": r"conflat\w*|mix\w*",
+    "室温": r"room temperature", "更高": r"higher|greater|more|improv\w*",
+    "更低": r"lower|less|fewer|reduc\w*", "更少": r"less|fewer|reduc\w*",
+    "较少": r"less|fewer|reduc\w*", "更多": r"more|greater|higher|increas\w*",
+    "更好": r"better|improv\w*", "高估": r"overestimat\w*", "低估": r"underestimat\w*",
+}
+UNITS = (r"开尔文|kelvins?|K", r"摄氏度|℃|(?:degrees?\s+)?celsius|°\s*C",
+         r"华氏度|℉|(?:degrees?\s+)?fahrenheit|°\s*F", r"%|percent",
+         r"毫秒|ms|milliseconds?", r"秒|s|seconds?")
+QUANTITY = re.compile(rf"(?P<number>{NUMBER})\s*(?P<unit>{'|'.join(UNITS)}|[A-Za-zµμ]+)(?![A-Za-z])", re.I)
+DETAIL_TOKEN = re.compile(
+    "|".join(sorted(DETAIL_TERMS, key=len, reverse=True))
+    + rf"|{NUMBER}|[A-Za-z][A-Za-z0-9_-]*|[^\s、，。()（）]")
+METRIC_CLAUSES = re.compile(r"\s*(?:;|,\s*(?:and\s+)?|\b(?:and|but|whereas)\b)\s*", re.I)
+
+
+def grounded_detail(text, anchors):
+    def any_anchor(pattern):
+        return any(re.search(pattern, quote, re.I) for quote in anchors)
+
+    # Check the number and unit together, even when another anchor has that unit.
+    for match in QUANTITY.finditer(text):
+        unit = match["unit"]
+        equivalent = next((forms for forms in UNITS if re.fullmatch(forms, unit, re.I)), re.escape(unit))
+        pattern = rf"(?<![\w.]){re.escape(match['number'])}\s*(?:{equivalent})(?!\w)"
+        if not any_anchor(pattern):
+            return False
+    rest = QUANTITY.sub(" ", text)
+    for token in DETAIL_TOKEN.findall(rest):
+        if token in "的在于个中下和及":
+            continue
+        english = DETAIL_TERMS.get(token, re.escape(token))
+        if not any_anchor(rf"(?<!\w)(?:{english})(?!\w)"):
+            return False
+    return True
+
+
 def checked_description(raw, fallback, original_label, label, anchor, conditions, parent, aliases):
     """Render only a team-scoped description accompanying an accepted evidence predicate.
 
@@ -81,7 +133,8 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
     """
     if label != original_label:
         return fallback
-    if isinstance(raw, dict):
+    structured = isinstance(raw, dict)
+    if structured:
         if set(raw) - {"object", "metric", "direction", "conditions"}:
             raise ValueError("Invalid structured finding fields")
         if not all(has_text(raw.get(k)) for k in ("object", "metric", "direction")):
@@ -93,7 +146,14 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
             return fallback
         stated = raw.get("conditions")
         if stated and (not has_text(stated) or not conditions):
-            raise ValueError("Finding condition needs a source anchor")
+            return fallback
+        if any(ENDORSEMENT.search(value) for value in (subject, raw["metric"], raw["direction"], stated or "")):
+            return fallback
+        if not any(grounded_detail(raw["metric"], [clause]) and grounded_detail(raw["direction"], [clause])
+                   for clause in METRIC_CLAUSES.split(anchor.quote)):
+            return fallback
+        if stated and not grounded_detail(stated, [a.quote for a in conditions]):
+            return fallback
         text = f"{subject} 的{raw['metric']}{raw['direction']}"
         if stated:
             text += f"（{stated}）"
@@ -111,43 +171,93 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
     for name in re.findall(named_entity, text):
         if not re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", source_names, re.I):
             return fallback
-    numbers = r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])"
-    if set(re.findall(numbers, text)) - set(re.findall(numbers, evidence)):
+    if set(NUMBERS.findall(text)) - set(NUMBERS.findall(evidence)):
+        if structured:
+            return fallback
         raise ValueError("Numeric finding is unsupported by the cited anchors")
     for chinese, english in MEASUREMENT_DIRECTIONS:
         if re.search(chinese, text) and not re.search(r"\b(?:" + english + r")\b", anchor.quote, re.I):
+            if structured:
+                return fallback
             raise ValueError("Measurement direction conflicts with the cited predicate")
     return text
+
+
+EVALUATION_CONTRAST = {"explicit_praise": "criticism", "criticism": "explicit_praise"}
+
+
+def applicable_conditions(anchor, proposed, candidates, by_id, fragments, label, aliases):
+    parent = by_id[anchor.parent]
+    result = []
+    for condition in (*proposed, *candidates):
+        if any(existing.parent == condition.parent
+               and existing.span.start <= condition.span.start <= condition.span.end <= existing.span.end
+               for existing in result):
+            continue
+        if condition_applies(by_id[condition.parent], condition.span, parent, anchor.span, fragments,
+                             label=label, aliases=aliases):
+            result.append(condition)
+    return tuple(result)
+
+
+def unique_derived_span(span, verified, context):
+    starts = [m.start() + verified.start for m in re.finditer(r"\S+", context[verified.start:span.start])]
+    for start in (span.start, *reversed(starts)):
+        try:
+            found = original_quote(context[start:span.end], context)
+        except ValueError:
+            continue
+        if found.start == start and found.end == span.end:
+            return found
+    return verified
 
 
 def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Finding]:
     by_id = {f["fragment_id"]: f for f in fragments}
     result = []
+    recovered = []
+    settings = None
     if not isinstance(claims, list):
         raise ValueError("Expected a claims array")
     for proposal in claims:
         anchor = read_anchor(proposal, by_id)
         parent = by_id[anchor.parent]
         label = proposal.get("label")
+        if not isinstance(label, str):
+            raise ValueError(f"Invalid label type: {type(label).__name__}")
         if label == "work_extension":
             label = "extension"  # Internal proposal alias; v1 exports extension.
-        if not isinstance(label, str) or label not in LABELS:
+        if label not in LABELS:
             raise ValueError(f"Unknown citation label: {label}")
         original_label = label
         label, fallback = classify(parent, anchor.span, label, aliases)
         if not isinstance(proposal.get("conditions"), list):
             raise ValueError("Missing claim conditions")
-        conditions = []
-        for raw in proposal["conditions"]:
-            condition = read_anchor(raw, by_id)
-            if not condition_applies(by_id[condition.parent], condition.span,
-                                     parent, anchor.span, fragments):
-                raise ValueError("Condition does not establish the setting of this experiment")
-            conditions.append(condition)
-        text = checked_description(proposal.get("finding"), fallback, original_label, label,
-                                   anchor, conditions, parent, aliases)
-        finding = Finding(anchor, label, text, tuple(dict.fromkeys(conditions)))
+        offered = [read_anchor(raw, by_id) for raw in proposal["conditions"]]
+        opposite = EVALUATION_CONTRAST.get(label)
+        if opposite and settings is None:
+            settings = [Anchor(f["fragment_id"], span) for f, span in experimental_settings(fragments)]
+        conditions = applicable_conditions(anchor, offered, settings if opposite else (),
+                                           by_id, fragments, label, aliases)
+        # Model-generated condition text can conflate valid settings with a rejected anchor.
+        narrative = proposal.get("finding")
+        all_offered_apply = all(condition in conditions for condition in offered)
+        text = (checked_description(narrative, fallback, original_label, label, anchor, conditions, parent, aliases)
+                if all_offered_apply else fallback)
+        finding = Finding(anchor, label, text, conditions)
         if finding not in result:
+            result.append(finding)
+        if opposite:
+            # Some completions package a result and its caveat as one quote.
+            # Recover the opposing predicate only from within that verified quote.
+            for span, kind in candidate_claims(parent, aliases):
+                if kind == opposite and anchor.span.start <= span.start < span.end <= anchor.span.end:
+                    contrast = Anchor(anchor.parent, unique_derived_span(span, anchor.span, parent["context"]))
+                    scoped = applicable_conditions(contrast, offered, settings, by_id, fragments, kind, aliases)
+                    recovered.append((Finding(contrast, kind, DESCRIPTIONS[kind], scoped), span.start))
+    for finding, predicate_start in recovered:
+        if not any(f.label == finding.label and f.anchor.parent == finding.anchor.parent
+                   and f.anchor.span.start <= predicate_start < f.anchor.span.end for f in result):
             result.append(finding)
     return result
 
@@ -158,6 +268,8 @@ def next_section(proposal: dict, claims: list[Finding], sections: list[str]):
     if requested is not None:
         if requested not in sections or not has_text(reason):
             raise ValueError("Invalid expansion section or reason")
+        if ENDORSEMENT.search(reason):
+            reason = "读取更多正文核查引用用途。"
         return requested, reason
     if sections and not any(f.label in SUPPORT for f in claims):
         patterns = (r"results?|evaluat|comparison|结果|评估|比较", r"discussion|analysis|讨论|分析",
@@ -256,6 +368,7 @@ def assess_run(source: ContextSource, model: Model, budget: Budget, *, max_expan
         pending = None
         reason = ""
         expansions = 0
+        had_support = False
 
         def log(action, trigger, outcome, detail, refs, cost, requests_used=0):
             events.append({
@@ -318,6 +431,7 @@ def assess_run(source: ContextSource, model: Model, budget: Budget, *, max_expan
                 claims = []
                 break
             claims = current
+            had_support = had_support or any(f.label in SUPPORT for f in claims)
             step = f"扩读 §{pending} 并复判" if pending else "完成初判"
             log(action, trigger, "ok", f"{step}。模型预算 {before} → {budget.model_calls}。", refs, 1)
             pending, reason = requested, why
@@ -329,12 +443,16 @@ def assess_run(source: ContextSource, model: Model, budget: Budget, *, max_expan
                 gap = f"达到单对扩读上限，尚有未核查章节：{'、'.join(sections)}。"
 
         labels = list(dict.fromkeys(f.label for f in claims))
-        if gap or not labels:
+        has_support = bool(SUPPORT.intersection(labels))
+        if not gap and had_support and not has_support:
+            gap = "复判撤回了此前的实质支持判断。"
+        if gap:
             decision = "unknown"
-            gap = gap or "已定位正文，引用用途仍无法确认。"
             log("stop", gap, "stopped", "保留未确认状态。", [f"evidence.json#{evidence_id}"], 0)
         else:
-            decision = "included" if SUPPORT.intersection(labels) else "filtered"
+            decision = "included" if has_support else "filtered"
+            if not labels:
+                gap = "已核查定位正文，未构成实质性采用、复用、扩展或正面评价。"
         def log_author(name, outcome, detail, requests_used):
             log("resolve_author", f"核验候选署名 {name}。", outcome, detail,
                 [f"evidence.json#{evidence_id}"], 0, requests_used=requests_used)
@@ -351,5 +469,7 @@ def assess_run(source: ContextSource, model: Model, budget: Budget, *, max_expan
     for item, record, findings in zip(evidence, records, final_findings):
         item["fragment_ids"], summary = render_findings(record, findings, seen_ids)
         item["assessment"] = summary + item["assessment"]
-    return AssessmentRun(envelope(run_id, evidence), envelope(run_id, events),
-                         envelope(run_id, records))
+    documents = (envelope(run_id, evidence), envelope(run_id, events), envelope(run_id, records))
+    if isinstance(model, OpenAICompatibleModel):
+        documents = tuple(model.redactor.document(doc) for doc in documents)
+    return AssessmentRun(*documents)

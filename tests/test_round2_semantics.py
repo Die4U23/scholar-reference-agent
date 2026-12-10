@@ -14,6 +14,103 @@ def judgment(text, quote, label, target="Target"):
 
 
 class PredicateEvidenceTests(unittest.TestCase):
+    def test_excluded_target_cannot_borrow_baseline_or_background_predicates(self):
+        for marker in ("instead of", "rather than", "excluding", "except", "except for", "other than"):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                judgment(f"We used Altair as a baseline {marker} Target.", "Target", "baseline_comparison")
+        with self.assertRaises(ValueError):
+            judgment("Unlike Target, we discussed Altair.", "Target", "background_mention")
+        self.assertEqual(judgment("We used Target as a baseline instead of Altair.", "Target", "baseline_comparison"),
+                         "baseline_comparison")
+        self.assertEqual(judgment("Unlike Altair, we discussed Target.", "Target", "background_mention"),
+                         "background_mention")
+
+    def test_cross_fragment_conditions_require_physical_proximity_and_no_conflict(self):
+        setup = fragment("Throughout this trial every Target measurement was collected at 12 kelvin.", fid="setup")
+        accurate = fragment("Target was accurate at room temperature.", fid="outcome")
+        setup_loc, claim_loc = setup["locator"], accurate["locator"]
+        for setup_pos, claim_pos, explicit, expected in (
+                ({"page": 2}, {"page": 20}, True, False),
+                ({"page": 2}, {"page": 20}, False, False),
+                ({"page": 2}, {"page": 3}, True, False),
+                ({"page": 2}, {"page": 3}, False, True),
+                ({"page": None, "paragraph": 2}, {"page": None, "paragraph": 5}, False, False),
+                ({"page": None, "paragraph": 2}, {"page": None, "paragraph": 4}, False, True)):
+            with self.subTest(setup_pos=setup_pos, claim_pos=claim_pos, explicit=explicit):
+                cond = dict(setup, locator={**setup_loc, **setup_pos})
+                outcome = dict(accurate, locator={**claim_loc, **claim_pos})
+                if not explicit:
+                    outcome["context"] = "Target was accurate."
+                neighbors = [cond, outcome]
+                if expected:
+                    # A physical neighbor can appear elsewhere in the input order.
+                    neighbors.insert(1, fragment("Unrelated intermediate input.", fid="unrelated"))
+                setting = original_quote("at 12 kelvin", cond["context"])
+                finding = original_quote("was accurate", outcome["context"])
+                self.assertEqual(condition_applies(cond, setting, outcome, finding, neighbors), expected)
+
+    def test_passive_advantage_with_coordinated_adverbs_is_a_loss(self):
+        for modifiers in ("clearly consistently", "clearly and consistently"):
+            text = f"Target was {modifiers} outperformed by Altair."
+            with self.subTest(modifiers=modifiers):
+                with self.assertRaisesRegex(ValueError, "attributed to the target"):
+                    judgment(text, "outperformed by Altair", "explicit_praise")
+                self.assertEqual(judgment(text, "outperformed by Altair", "criticism"), "criticism")
+        self.assertEqual(judgment("Target clearly and consistently outperformed Altair.",
+                                  "outperformed Altair", "explicit_praise"), "explicit_praise")
+
+    def test_general_method_competitors_block_cross_sentence_coreference(self):
+        for rival in ("a simple baseline", "another baseline", "other methods", "prior approaches"):
+            for subject in ("This approach", "It", "The model"):
+                with self.subTest(rival=rival, subject=subject), self.assertRaises(ValueError):
+                    text = f"We evaluated Target and {rival}. {subject} reduced error."
+                    judgment(text, "reduced error", "explicit_praise")
+
+    def test_report_attribution_and_incomplete_adoption(self):
+        cases = (
+            ("Earlier studies found Target is superior, but we observed no benefit.",
+             "Target is superior", "explicit_praise"),
+            ("Prior work reported that it adopted Target as its encoder.",
+             "adopted Target as its encoder", "method_adoption"),
+            ("Altair's authors adopted Target as their encoder.", "adopted Target", "method_adoption"),
+        )
+        for text, quote, label in cases:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                judgment(text, quote, label)
+        mixed = "Prior work reported that it adopted Target, but we found Target was accurate."
+        self.assertEqual(judgment(mixed, "Target was accurate", "explicit_praise"), "explicit_praise")
+        for construction in ("considered adopting", "have yet to adopt", "are yet to adopt"):
+            text = f"We {construction} Target."
+            with self.subTest(construction=construction):
+                self.assertEqual(judgment(text, construction.split()[-1] + " Target", "method_adoption"),
+                                 "background_mention")
+
+    def test_window_never_borrows_a_different_methods_predicate(self):
+        for text, label in (("We described Target and compared against Altair.", "baseline_comparison"),
+                            ("We compared against Target. We described Altair.", "background_mention"),
+                            ("Target was accurate, but we compared against Altair.", "baseline_comparison")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                judgment(text, "Target", label)
+        self.assertEqual(judgment("Earlier studies described Target.", "Target", "background_mention"),
+                         "background_mention")
+
+    def test_conditions_cannot_move_between_concurrent_outcomes_or_from_negation(self):
+        for text, conclusion in (
+            ("At 12 kelvin Altair failed, and Target was accurate at room temperature.", "was accurate"),
+            ("At 12 kelvin Altair failed and Target achieved high accuracy.", "achieved high accuracy"),
+            ("Target was never measured at 12 kelvin. Target was accurate.", "was accurate"),
+        ):
+            with self.subTest(text=text):
+                frag = fragment(text)
+                claim_span = original_quote(conclusion, text)
+                setting = "At 12 kelvin" if text.startswith("At") else "at 12 kelvin"
+                self.assertFalse(condition_applies(frag, original_quote(setting, text),
+                                                   frag, claim_span, [frag]))
+        text = "At 12 kelvin Altair failed, and Target was accurate at room temperature."
+        frag = fragment(text)
+        self.assertTrue(condition_applies(frag, original_quote("at room temperature", text),
+                                          frag, original_quote("was accurate", text), [frag]))
+
     def test_irrelevant_adverbial_and_unique_token_offsets(self):
         text = "Target was excellent during recalibration. Other failed during calibration."
         span = original_quote("calibration", text)

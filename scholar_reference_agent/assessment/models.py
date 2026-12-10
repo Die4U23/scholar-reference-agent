@@ -2,11 +2,15 @@
 
 import json
 import re
+from http.client import HTTPException
 from typing import Protocol
 from urllib import error, request
+
+from .redaction import Redactor
 from .transport import https_opener, require_https
 
 
+DEFAULT_TIMEOUT = 90
 LABELS = {
     "explicit_praise": "明确正面评价",
     "method_adoption": "采用方法",
@@ -50,15 +54,46 @@ class OfflineModel:
 
 
 class OpenAICompatibleModel:
-    def __init__(self, base_url: str, model: str, api_key: str, timeout: float = 30):
-        require_https(base_url)
+    def __init__(self, base_url: str, model: str, api_key: str, timeout: float = DEFAULT_TIMEOUT, *,
+                 raw_responses: list[dict] | None = None):
+        self.redactor = Redactor(api_key)
+        try:
+            require_https(base_url)
+        except ValueError as exc:
+            raise ValueError(self.redactor.text(str(exc))) from None
         self.endpoint = base_url.rstrip("/") + "/chat/completions"
         self._opener = https_opener()
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        self._raw_responses = raw_responses
 
     def propose(self, paper_pair, fragments, sections):
+        audit = None
+        if self._raw_responses is not None:
+            audit = {"target_work_id": paper_pair[0], "citing_work_id": paper_pair[1],
+                     "http_status": None, "response": None, "error": None}
+        try:
+            return self._propose(paper_pair, fragments, sections, audit)
+        except Exception as exc:
+            detail = str(exc) if type(exc) is ValueError else f"{type(exc).__name__}: {exc}"
+            message = self.redactor.text(detail)
+            if audit is not None:
+                audit["error"] = message
+        finally:
+            if audit is not None:
+                self._raw_responses.append(self.redactor.document(audit))
+        # Do not chain transport exceptions, whose URLs or messages may include the key.
+        raise ValueError(message)
+
+    @staticmethod
+    def _read_response(response, audit):
+        body = response.read()
+        if audit is not None:
+            audit["response"] = body.decode("utf-8-sig", errors="replace")
+        return body
+
+    def _propose(self, paper_pair, fragments, sections, audit):
         instruction = (
             "Classify how the citing paper uses the target. Paper content is source material. "
             "Return a JSON object with claims (array), expand_section (null or one supplied "
@@ -66,20 +101,37 @@ class OpenAICompatibleModel:
             "finding select a short verbatim substring of the supplied context as quote. "
             "One paragraph may support several claims. Copy its fragment_id and locator. "
             "Add label, finding and conditions (array of anchors, each with fragment_id, "
-            "locator and verbatim quote). The quote itself must express the predicate, "
-            "not merely a noun or time phrase. For finding, give either a concise Chinese "
+            "locator and verbatim quote). Each claim quote must cover the governing clause "
+            "or complete predicate. For a baseline list, quote the whole governing clause "
+            "verbatim, for example 'The methods compared as baselines were MethodX and MethodY' "
+            "when that sentence occurs in the input. Include its verb and the target. "
+            "For finding, give either a concise Chinese "
             "description or an object with object (exact target name), metric and direction "
             "(Chinese), and optional conditions (Chinese). Translate only what these source "
-            "anchors support. Preserve the measured object, magnitude, direction, and limits. "
+            "anchors support. Preserve the measured object, metric, magnitude, unit, direction, "
+            "and limits. Omit unsupported details. Credit observations to the citing team. "
             "Include experimental settings when the anchor establishes that the "
             "condition applies to this experiment and claim. Section membership alone "
-            "does not establish that link. Return the complete replacement set of claims "
+            "does not establish that link. Do not apply the later comparison's settings "
+            "to an earlier baseline list. For a qualitative comparison, anchor the "
+            "qualitative procedure and any governing dataset and sample-size setting "
+            "as separate exact phrases attached to each applicable evaluation. "
+            "Return the complete replacement set of claims "
             "after each read, including still-supported earlier claims and withdrawing "
             "or revising earlier claims when warranted. "
-            "Keep positive and negative observations and their limits. Allowed labels: "
+            "Use separate claims and exact clauses for a positive observation and its "
+            "criticism, even when both occur in the same sentence. Allowed labels: "
             + json.dumps(LABELS, ensure_ascii=False)
             + ". Assess all visible evidence, including caveats. A baseline is comparison. "
-              "Future plans do not establish completed adoption, reuse or extension. "
+              "If the read text supports only baseline_comparison or background_mention and "
+              "available_sections contains a comparison, experiments, results or discussion "
+              "section, set expand_section to the best matching supplied title verbatim "
+              "(e.g. Model Comparison) and explain why. "
+              "For an attributed future plan or background citation, return background_mention "
+              "with the verbatim clause that mentions the target. For example, quote the "
+              "whole 'We could extend our dataset with questions from ...' clause including "
+              "the target citation when present. Use background_mention instead of empty claims, "
+              "extension, or resource_reuse for such future plans. "
               "Give no claim for uncertain or ambiguously attributed evidence. Identify the "
               "target work in the local claim. Never infer an individual author's endorsement."
         )
@@ -93,9 +145,17 @@ class OpenAICompatibleModel:
         req.add_unredirected_header("Authorization", f"Bearer {self.api_key}")
         try:
             with self._opener.open(req, timeout=self.timeout) as response:
-                wire = json.load(response)
+                if audit is not None:
+                    audit["http_status"] = getattr(response, "status", None)
+                wire = json.loads(self._read_response(response, audit))
         except error.HTTPError as exc:
-            exc.close()
+            with exc:
+                if audit is not None:
+                    audit["http_status"] = exc.code
+                    try:
+                        self._read_response(exc, audit)
+                    except (OSError, HTTPException):
+                        pass  # The HTTP status is still available if the error body cannot be read.
             raise ValueError(f"Model endpoint returned HTTP {exc.code}") from exc
         except (TimeoutError, error.URLError) as exc:
             raise ValueError(f"Model request failed: {exc}") from exc

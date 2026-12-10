@@ -32,6 +32,43 @@ def brinelens_case():
 
 
 class SecondAuditTests(unittest.TestCase):
+    def test_structured_details_keep_only_grounded_metrics_and_units(self):
+        source, response = brinelens_case()
+        original = response["claims"][0]
+        for wrong in ({"conditions": "12 摄氏度"}, {"conditions": "12 Celsius"},
+                      {"conditions": "21 开尔文"}, {"metric": "临床诊断准确率"}, {"direction": "更低"}):
+            with self.subTest(wrong=wrong):
+                candidate = dict(original, finding={**original["finding"], **wrong})
+                model = OpenAICompatibleModel("https://model.invalid", "fixture", "fictional")
+                with patch.object(model._opener, "open", return_value=wire(proposal([candidate]))):
+                    row, = assess_run(source, model, Budget(0, 1)).evidence["items"]
+                self.assertEqual((row["decision"], row["labels"]), ("included", ["explicit_praise"]))
+                self.assertIn("报告了正面评价", row["assessment"])
+                self.assertIn("at 12 kelvin", row["assessment"])
+                self.assertIn(original["quote"], row["assessment"])
+                self.assertNotIn(next(iter(wrong.values())), row["assessment"])
+
+        mixed = dict(response["claims"][2], finding={"object": "BrineLens", "metric": "噪声", "direction": "更多"})
+        row, = assess_run(source, Mock(propose=Mock(return_value=proposal([mixed]))),
+                         Budget(0, 1)).evidence["items"]
+        self.assertIn("报告了正面评价", row["assessment"])
+        self.assertNotIn("噪声更多", row["assessment"])
+
+    def test_personal_endorsement_is_removed_from_every_description_field(self):
+        source, response = brinelens_case()
+        original = response["claims"][0]
+        phrases = ("吴教授对该方法给予高度评价", "the lead author highly recommends this method")
+        for field in ("object", "metric", "direction", "conditions", "free text"):
+            for phrase in phrases:
+                with self.subTest(field=field, phrase=phrase):
+                    finding = phrase if field == "free text" else {**original["finding"], field: phrase}
+                    model = Mock(propose=Mock(return_value=proposal([dict(original, finding=finding)])))
+                    row, = assess_run(source, model, Budget(0, 1)).evidence["items"]
+                    self.assertEqual(row["decision"], "included")
+                    self.assertIn("施引论文作者团队：", row["assessment"])
+                    self.assertIn("报告了正面评价", row["assessment"])
+                    self.assertNotIn(phrase, row["assessment"])
+
     def test_unsupported_direction_and_personal_endorsement_do_not_reach_report(self):
         source, response = brinelens_case()
         for detail, expected in (("微弱衍射环的准确率下降", "unknown"),

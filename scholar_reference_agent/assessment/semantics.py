@@ -41,18 +41,29 @@ MENTION = words(r"cit(?:e[ds]?|ing)|mention\w*|discuss\w*|introduc\w*|address\w*
 NEGATE = words(r"never|without|not|(?:did|do|does|was|were|is|are|have|has|had)n[’']t|"
                r"(?:declin\w*|refus\w*) to|(?:decid\w*|opt\w*) against|refrain\w* from|no use of")
 FUTURE = words(r"could|may|might|would|will|shall|potentially|(?:next|upcoming) (?:release|version|year)|"
-               r"(?:aim|intend|plan|hope|propose)\w* to|(?:expected|slated|scheduled|intended) to|future (?:work|research)")
+               r"(?:aim|intend|plan|hope|propose)\w* to|(?:expected|slated|scheduled|intended) to|"
+               r"yet to|future (?:work|research)")
+CONSIDERING = re.compile(r"\bconsider(?:s|ed|ing)?\s+(?:[\w-]+ly\s+)*$", re.I)
 REPORTED = words(r"disput\w*|challeng\w*|refut\w*|question\w*|doubt\w*|reject\w*|"
-                 r"according to|(?:others?|prior work|previous studies|they) (?:claim|report|assert)\w*|"
-                 r"claim(?:s|ed)? that|is claimed to")
-THIRD_PARTY_REPORT = re.compile(r"\b(?P<subject>\w+|et al\.)\s+(?:has |have )?"
-                                r"(?:reports?|reported|states?|stated|argues?|argued|asserts?|asserted)"
-                                r"\s+that\b", re.I)
+                 r"according to|claim(?:s|ed)? that|is claimed to")
+REPORT_VERB = r"(?:report\w*|stat(?:e[ds]?|ing)|argu\w*|assert\w*|claim\w*|found|show\w*|observ\w*|demonstrat\w*)"
+THIRD_PARTY = words(r"(?:earlier|previous|prior|existing|other) (?:\w+ )?"
+                    r"(?:work|research|stud(?:y|ies)|papers?|authors?|researchers?)|others?|they")
+THIRD_PARTY_REPORT = re.compile(
+    rf"\b(?P<subject>et al\.|[\w-]+)\s+(?:(?:has|have|had)\s+)?{REPORT_VERB}\s+that\b", re.I)
+PRIOR_REPORT = re.compile(rf"{THIRD_PARTY.pattern}\s+(?:(?:has|have|had)\s+)?{REPORT_VERB}\b", re.I)
+PASSIVE_AUX = re.compile(r"\b(?:was|were|is|are|been|be|being)\s+(?:(?:[\w-]+ly|well|and|or)\s+)*$", re.I)
+CITING_ACTOR = words(r"we|i|our|this (?:work|study|paper|experiment|approach|system)")
+COMPETING_METHOD = words(r"(?:a|an|another|other|prior|previous|existing|competing|alternative) "
+                         r"(?:[\w-]+ ){0,2}(?:baselines?|comparators?|methods?|approaches?|models?|systems?)")
 SENTENCES = re.compile(r"(?<!et al)(?<!e\.g)(?<!i\.e)(?<!Fig)[.!?](?=\s|$)|\n\s*\n|•|"
                        r"(?<=\))\s+(?=The |We |[A-Z][\w-]+[’']s )")
 CLAUSES = re.compile(r"\s*;\s*|,\s+(?:which|whose|who)\s+|,?\s+(?:but|whereas|while|so(?: that)?|although|however)\s+|"
                      r",?\s+and\s+(?=(?:we|they|our|future|in future|will|could|may|might|would|"
-                     r"aim|plan|intend|did not|do not|(?:re)?use[ds]?|adopt(?:s|ed)?|extend(?:ed|s)?)\b)", re.I)
+                     r"aim|plan|intend|did not|do not|(?:re)?use[ds]?|adopt(?:s|ed)?|extend(?:ed|s)?|"
+                     r"compar(?:e|ed|es)|cit(?:e|ed|es)|mention(?:ed|s)?)\b)|"
+                     r",?\s+and\s+(?=(?:[\w-]+\s+){1,4}(?:is|are|was|were|has|have|had|"
+                     r"achieved|failed|performed|produced|reduced|yielded)\b)", re.I)
 PRONOUN = re.compile(r"^\s*(?:it|this (?:method|approach|model)|the model)\b", re.I)
 EXPERIMENT = words(r"(?:(?:another|other|separate|different|second|first|next|unrelated) "
                    r"(?:experiment|evaluation|analysis|trial|task|study)|"
@@ -114,8 +125,9 @@ def _unique_antecedent(text, names):
     # comparable noun phrases and other named systems preclude pronoun resolution.
     remainder = names.sub("", text)
     remainder = re.sub(r"\bon\s+(?:the\s+)?(?:[A-Z][\w-]*\s*)+(?:dataset|corpus|benchmark)?", "", remainder)
-    return not re.search(r"\b(?:with|against|versus|alongside)\s+\w|"
-                         r"\b(?!(?:We|The|Our|This|After|Using|Having|For|Following)\b)[A-Z][\w-]*", remainder)
+    return not COMPETING_METHOD.search(remainder) and not re.search(
+        r"\b(?:with|against|versus|alongside)\s+\w|"
+        r"\b(?!(?:We|The|Our|This|After|Using|Having|For|Following)\b)[A-Z][\w-]*", remainder)
 
 
 def _subject_frame(prefix, target, antecedent):
@@ -152,7 +164,7 @@ def _evaluation_at(label, text, cue, names, antecedent, inherited_subject):
         if re.fullmatch(r"\s*(?:(?:and|also|occasionally|sometimes|often|still|significantly|systematically|consistently)\s+)*",
                         prefix, re.I):
             frame = ""
-    passive_loss = ADVANTAGE.fullmatch(cue[0]) and re.search(r"\b(?:was|were|is|are|been)\s+(?:\w+ly\s+)?$", prefix, re.I)
+    passive_loss = ADVANTAGE.fullmatch(cue[0]) and PASSIVE_AUX.search(prefix)
     if frame is not None:
         if passive_loss:
             return label == "criticism"
@@ -165,7 +177,7 @@ def _evaluation_at(label, text, cue, names, antecedent, inherited_subject):
             # An adjective immediately qualifying a different named system is
             # not a predicate of the earlier target.
             modifier_object = re.match(r"\s+([A-Z][\w-]*)\b", text[cue.end():])
-            if modifier_object and not names.fullmatch(modifier_object[1]):
+            if modifier_object and not ADVANTAGE.fullmatch(cue[0]) and not names.fullmatch(modifier_object[1]):
                 return False
         if label == "criticism" and ADVANTAGE.fullmatch(cue[0]):
             return False
@@ -197,6 +209,16 @@ def _action_object(text, cue, names, antecedent):
     return False
 
 
+def _reported_claim(prefix, clause):
+    return (REPORTED.search(prefix) or PRIOR_REPORT.search(prefix)
+            or any(m["subject"].lower() not in {"we", "i"} for m in THIRD_PARTY_REPORT.finditer(prefix))
+            or re.search(r"\baccording to\b", clause, re.I))
+
+
+EXCLUDED_TARGET = re.compile(
+    r"\b(?:instead of|rather than|unlike|excluding|except(?: for)?|other than)\s+(?:(?:the|a|an)\s+)?$", re.I)
+
+
 def _label_in_clause(frag, row, span, label, names, prior):
     text = frag["context"]
     local = text[row.begin:row.end]
@@ -206,51 +228,61 @@ def _label_in_clause(frag, row, span, label, names, prior):
     antecedent = text[prior.sentence:prior.end] if prior else ""
     inherited = same_sentence and _unique_antecedent(antecedent, names)
     selected = local[a:b]
+    targets = [m for m in names.finditer(local) if not EXCLUDED_TARGET.search(local[:m.start()])]
+    selected_target = any(a <= m.start() and m.end() <= b for m in targets)
+    local_target = bool(targets)
     base = BASELINE.search(local)
-    if base and names.search(local) and (BASELINE.search(selected) or ACTION.search(selected)):
+    if base and local_target and (BASELINE.search(selected) or ACTION.search(selected)
+                                 or label == "baseline_comparison" and selected_target):
         return "baseline_comparison", DESCRIPTIONS["baseline_comparison"]
     if label == "baseline_comparison":
         return None
-    if label == "background_mention" and MENTION.search(selected) and names.search(local):
+    if label == "background_mention" and local_target and (
+            MENTION.search(selected) or selected_target and MENTION.search(local)):
         return label, DESCRIPTIONS[label]
     if label in {"explicit_praise", "criticism"}:
         cue_pattern = POSITIVE if label == "explicit_praise" else NEGATIVE
         for cue in cue_pattern.finditer(local):
             if not a <= cue.start() < cue.end() <= b:
                 continue
-            governing = text[row.sentence:row.begin+cue.start()]
-            if (REPORTED.search(governing)
-                    or any(m["subject"].lower() not in {"we", "i"} for m in THIRD_PARTY_REPORT.finditer(governing))
-                    or re.search(r"\baccording to\b", text[row.sentence:row.sentence_end], re.I)):
+            if _reported_claim(local[:cue.start()], local):
                 continue
             if _evaluation_at(label, local, cue, names, antecedent, inherited):
                 return label, DESCRIPTIONS[label]
         return None
     for cue in ACTION.finditer(local):
-        if not a <= cue.start() < cue.end() <= b:
+        if not (a <= cue.start() < cue.end() <= b or label == "background_mention" and selected_target):
             continue
         prefix = local[:cue.start()]
+        if _reported_claim(prefix, local):
+            continue
         # Non-completion is determined on the governing predicate, including
         # modals/refusals even when the proposal's quote omits its auxiliaries.
         refusal = NEGATE.search(prefix)
-        prospective = FUTURE.search(local) if FUTURE.search(prefix) or re.search(r"\bnext year\b", local, re.I) else None
+        prospective = (FUTURE.search(prefix) or re.search(r"\bnext year\b", local, re.I)
+                       or cue[0].lower().endswith("ing") and CONSIDERING.search(prefix))
         if refusal or prospective:
             implied_object = re.match(r"\s+(?:it\b|its\b|(?:the|this) (?:benchmark|dataset|model|method)\b)",
                                       local[cue.end():], re.I)
-            if names.search(local) or (implied_object and _unique_antecedent(antecedent, names)):
+            if local_target or (implied_object and _unique_antecedent(antecedent, names)):
                 return ("background_mention", "明确表示未采用目标工作" if refusal else "提出未来使用或扩展的设想")
             continue
         if (label == "resource_reuse" and not REUSE.fullmatch(cue[0])
                 or label == "extension" and not EXTEND.fullmatch(cue[0])
                 or label == "method_adoption" and EXTEND.fullmatch(cue[0])):
             continue
-        if label in SUPPORT and _action_object(local, cue, names, antecedent):
+        citing_action = (CITING_ACTOR.search(prefix) or PASSIVE_AUX.search(prefix)
+                         or not prefix.strip() and (same_sentence and CITING_ACTOR.search(antecedent)
+                                                   or CITING_ACTOR.search(local[cue.end():])))
+        if label in SUPPORT and citing_action and _action_object(local, cue, names, antecedent):
             return label, DESCRIPTIONS[label]
     return None
 
 
 def classify(frag, span, label, aliases=()):
-    """Resolve only predicates covered by the verified source offsets."""
+    """Check the anchored predicate, allowing local context for non-supporting labels."""
+    if not isinstance(label, str):
+        raise ValueError(f"Invalid label type: {type(label).__name__}")
     if label not in DESCRIPTIONS:
         raise ValueError(f"Unknown citation label: {label}")
     text = frag["context"]
@@ -316,7 +348,55 @@ def candidate_claims(frag, aliases=()):
     return result
 
 
-def condition_applies(condition_frag, condition_span, target_frag, claim_span, visible):
+def _claim_clauses(frag, span, label, aliases):
+    rows = _clauses(frag["context"])
+    hits = [(i, row) for i, row in enumerate(rows) if span.start < row.end and row.begin < span.end]
+    if len(hits) <= 1:
+        return [row for _, row in hits]
+    names = names_for(frag, aliases)
+    labels = (label,) if label is not None else DESCRIPTIONS
+    attributed = []
+    for i, row in hits:
+        prior = rows[i-1] if i else None
+        judgments = (_label_in_clause(frag, row, span, candidate, names, prior) for candidate in labels)
+        if any(judgment is not None and judgment[0] in labels for judgment in judgments):
+            attributed.append(row)
+    return attributed
+
+
+def _document_distance(condition, claim):
+    cond_page, claim_page = condition.get("page"), claim.get("page")
+    if cond_page is not None and claim_page is not None:
+        return cond_page - claim_page, 1
+    cond_para, claim_para = condition.get("paragraph"), claim.get("paragraph")
+    if cond_page is None and claim_page is None and cond_para is not None and claim_para is not None:
+        return cond_para - claim_para, 2
+    return None, 0
+
+
+TEMPERATURE_SETTING = re.compile(
+    r"\b(?:room|ambient)\s+temperature\b|(?<![\w.])[+-]?\d+(?:\.\d+)?\s*"
+    r"(?:kelvins?|K|(?:degrees?\s+)?(?:Celsius|Fahrenheit)|°\s*[CF])(?!\w)", re.I)
+NUMERIC_SETTING = re.compile(r"\b(?:at|under)\s+([+-]?\d+(?:\.\d+)?)\s*([a-zµμ%]+)(?!\w)", re.I)
+
+
+def _conflicting_settings(condition, outcome):
+    def temperatures(text):
+        return {re.sub(r"\s+|degrees?", "", match[0].lower()).replace("kelvins", "k")
+                .replace("kelvin", "k").replace("celsius", "°c").replace("fahrenheit", "°f")
+                .replace("ambienttemperature", "roomtemperature")
+                for match in TEMPERATURE_SETTING.finditer(text)}
+
+    supplied, explicit = temperatures(condition), temperatures(outcome)
+    if supplied and explicit and not supplied.issubset(explicit):
+        return True
+    actual = {(value, unit.lower()) for value, unit in NUMERIC_SETTING.findall(outcome)}
+    return any(any(unit.lower() == existing_unit and value != actual_value
+                   for actual_value, existing_unit in actual)
+               for value, unit in NUMERIC_SETTING.findall(condition))
+
+
+def condition_applies(condition_frag, condition_span, target_frag, claim_span, visible, *, label=None, aliases=()):
     """Connect scope by local target, common experiment or an adjacent setup."""
     if condition_frag["version_id"] != target_frag["version_id"]:
         return False
@@ -327,23 +407,31 @@ def condition_applies(condition_frag, condition_span, target_frag, claim_span, v
     if local[cp:condition_span.end] != condition_span.exact_text or result[tp:claim_span.end] != claim_span.exact_text:
         return False
     row = next((r for r in _clauses(local) if r.begin <= cp < r.end), None)
-    target_row = next((r for r in _clauses(result) if r.begin <= tp < r.end), None)
-    if row is None or target_row is None or condition_span.end > row.end + 1:
+    target_rows = _claim_clauses(target_frag, claim_span, label, aliases)
+    if row is None or not target_rows or condition_span.end > row.end + 1:
         return False
     setup = local[row.sentence:row.sentence_end]
     condition_clause = local[row.begin:row.end]
-    names = names_for(target_frag, ())
+    if NEGATE.search(condition_clause[:condition_span.end - row.begin]):
+        return False
+    names = names_for(target_frag, aliases)
     same = condition_frag["fragment_id"] == target_frag["fragment_id"]
+    target_row = target_rows[0]
+    tp = max(tp, target_row.begin)
     if same:
-        if row.sentence == target_row.sentence:
-            return row.begin == target_row.begin
+        if any(row.sentence == target.sentence for target in target_rows):
+            return row in target_rows
         lo, hi = sorted((cp, tp))
         between = result[lo:hi]
     else:
-        order = {f["fragment_id"]: n for n, f in enumerate(visible)}
-        distance = order[condition_frag["fragment_id"]] - order[target_frag["fragment_id"]]
-        if abs(distance) != 1:
+        distance, limit = _document_distance(condition_frag["locator"], target_frag["locator"])
+        if distance is None or abs(distance) > limit:
             return False
+        if any(_conflicting_settings(condition_clause, result[target.begin:target.end]) for target in target_rows):
+            return False
+        if distance == 0:
+            order = {f["fragment_id"]: n for n, f in enumerate(visible)}
+            distance = order[condition_frag["fragment_id"]] - order[target_frag["fragment_id"]]
         between = local[cp:] + result[:tp] if distance < 0 else result[tp:] + local[:cp]
     # Outside its own clause, a modifier of another observed outcome cannot
     # become a setup statement simply because both outcomes name the same model.
@@ -352,10 +440,10 @@ def condition_applies(condition_frag, condition_span, target_frag, claim_span, v
     if re.search(r"\b(?:when|whenever|while|during|provided that|only if)\b",
                  local[row.begin:condition_span.end], re.I):
         return False
-    trial_ids = {m[0].lower() for m in TRIAL_ID.finditer(setup)}
+    trial_ids = {m[0].lower() for m in TRIAL_ID.finditer(condition_clause)}
     if trial_ids:
-        result_sentence = result[target_row.sentence:target_row.sentence_end]
-        return len(trial_ids) == 1 and trial_ids == {m[0].lower() for m in TRIAL_ID.finditer(result_sentence)}
+        result_clause = result[target_row.begin:target_row.end]
+        return len(trial_ids) == 1 and trial_ids == {m[0].lower() for m in TRIAL_ID.finditer(result_clause)}
     if EXPERIMENT.search(between) or EXPERIMENT.search(setup):
         return False
     if names.search(condition_clause):

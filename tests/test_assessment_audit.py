@@ -5,15 +5,18 @@ import json
 import os
 import sys
 import tempfile
+import traceback
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from scholar_reference_agent.assessment import Budget, assess_run, read_anchor
-from scholar_reference_agent.assessment.__main__ import main
-from scholar_reference_agent.assessment.contexts import JsonContexts, envelope
+from scholar_reference_agent.assessment.__main__ import main, run_cli
+from scholar_reference_agent.assessment.contexts import JsonContexts, envelope, original_quote
 from scholar_reference_agent.assessment.models import OpenAICompatibleModel, claim
+from scholar_reference_agent.assessment.redaction import Redactor
+from scholar_reference_agent.config import load_openai_settings
 
 
 def fragment(fid, text, section="Methods", quote=None):
@@ -38,6 +41,177 @@ def wire(payload):
 
 
 class AuditTests(unittest.TestCase):
+    def test_cli_rejects_invalid_model_timeouts(self):
+        for value, diagnostic in (("invalid", "invalid float value"), ("0", "必须为有限正数"),
+                                  ("-1", "必须为有限正数"), ("nan", "必须为有限正数"),
+                                  ("inf", "必须为有限正数")):
+            argv = ["assessment", "input.json", "--output", "out", "--model-calls", "3",
+                    "--model", "fixture", "--timeout", value]
+            with (self.subTest(value=value), patch.object(sys, "argv", argv),
+                  patch("sys.stderr", new_callable=io.StringIO) as stderr,
+                  patch("scholar_reference_agent.assessment.__main__.OpenAICompatibleModel") as model):
+                with self.assertRaises(SystemExit) as error:
+                    run_cli({}, Redactor())
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(diagnostic, stderr.getvalue())
+                model.assert_not_called()
+
+    def test_repr_credentials_and_object_labels_are_safe_in_cli_artifacts(self):
+        key = "fictional'\"\\clé"
+        quoted = (repr(key), ascii(key))
+        variants = (key, *quoted, *(value[1:-1] for value in quoted))
+        spellings = {*variants, *(json.dumps(value, ensure_ascii=ascii_only)[1:-1]
+                                 for value in variants for ascii_only in (True, False))}
+        frag = fragment("Q", "Target was accurate.")
+        invalid = dict(claim(frag, "explicit_praise"), label={"upstream": key})
+        invalid_list = dict(invalid, label=[key])
+        upstream = " | ".join(variants)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            src, out = root / "input.json", root / "out"
+            src.write_text(json.dumps(envelope("audit", [record("dict", frag),
+                                                         record("list", dict(frag, fragment_id="L")),
+                                                         record("repr", dict(frag, fragment_id="R"))])),
+                           encoding="utf-8")
+            replies = [wire(proposal([invalid])), wire(proposal([dict(invalid_list, fragment_id="L")])),
+                       ValueError(upstream)]
+            argv = ["assessment", str(src), "--output", str(out), "--model-calls", "3", "--live", "--raw-responses"]
+            with (patch.object(sys, "argv", argv),
+                  patch.dict(os.environ, OPENAI_API_KEY=key, OPENAI_BASE_URL="https://example.invalid",
+                             OPENAI_MODEL="fixture", clear=True),
+                  patch("scholar_reference_agent.assessment.models.https_opener") as opener,
+                  patch("sys.stdout", new_callable=io.StringIO) as stdout):
+                opener.return_value.open.side_effect = replies
+                self.assertEqual(main(), 0)
+            model = OpenAICompatibleModel("https://example.invalid", "fixture", key)
+            with patch.object(model._opener, "open", side_effect=ValueError(upstream)):
+                with self.assertRaises(ValueError) as error:
+                    model.propose(("target", "citing"), [], ())
+            expected = " | ".join(["[REDACTED]"] * len(variants))
+            self.assertEqual(str(error.exception), expected)
+            formatted = "".join(traceback.format_exception(error.exception))
+            artifacts = [(out / name).read_text(encoding="utf-8")
+                         for name in ("evidence.json", "assessment-events.json", "raw-responses.jsonl")]
+            for artifact in artifacts[:2]:
+                for message in ("Invalid label type: dict", "Invalid label type: list", expected):
+                    self.assertIn(message, artifact)
+                self.assertNotIn("upstream", artifact)
+            for artifact in (*artifacts, formatted, stdout.getvalue()):
+                self.assertTrue(all(spelling not in artifact for spelling in spellings))
+
+    def test_online_whole_sentence_conditions_follow_the_target_clause(self):
+        f = fragment("Q", "At 12 kelvin Altair failed, and Target was accurate at room temperature.", "Results")
+        proposed = claim(f, "explicit_praise")
+        proposed["conditions"] = [
+            {"fragment_id": "Q", "locator": f["locator"], "quote": text}
+            for text in ("At 12 kelvin", "at room temperature")
+        ]
+        model = OpenAICompatibleModel("https://example.invalid", "fixture", "test")
+        with patch.object(model._opener, "open", return_value=wire(proposal([proposed]))):
+            run = assess_run(JsonContexts(envelope("audit", [record("p1", f)])), model, Budget(0, 1))
+        item, = run.evidence["items"]
+        self.assertEqual(item["decision"], "included")
+        self.assertIn("在以下实验条件下（at room temperature", item["assessment"])
+        self.assertNotIn("在以下实验条件下（At 12 kelvin", item["assessment"])
+        derived = run.contexts["items"][0]["fragments"][1:]
+        self.assertEqual([frag["quote"] for frag in derived], ["at room temperature"])
+
+    def test_recovered_caveat_is_unique_in_its_source_fragment(self):
+        combined = "Target was accurate, but occasionally failed."
+        f = fragment("Q", combined + " Altair occasionally failed.", quote="Target was accurate")
+        offered = proposal([claim(f, "explicit_praise", combined)])
+        run = assess_run(JsonContexts(envelope("audit", [record("p1", f)])),
+                         Mock(propose=Mock(return_value=offered)), Budget(0, 1))
+        item, = run.evidence["items"]
+        self.assertEqual(item["labels"], ["explicit_praise", "criticism"])
+        derived = run.contexts["items"][0]["fragments"][1:]
+        self.assertIn("but occasionally failed", {frag["quote"] for frag in derived})
+        self.assertNotIn("occasionally failed", {frag["quote"] for frag in derived})
+        for frag in derived:
+            self.assertEqual(original_quote(frag["quote"], frag["context"]).exact_text, frag["quote"])
+
+    def test_dotenv_uses_repo_root_and_preserves_process_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(
+                '# offline test\nOPENAI_BASE_URL=https://file.invalid\n'
+                'OPENAI_API_KEY="fake=key#literal"\nOPENAI_MODEL=fixture\nOTHER=ignored\n',
+                encoding="utf-8-sig")
+            with (patch("scholar_reference_agent.config.REPO_ROOT", root),
+                  patch.dict(os.environ, OPENAI_BASE_URL="https://env.invalid", OPENAI_MODEL="", clear=True)):
+                self.assertEqual(load_openai_settings(), {"OPENAI_BASE_URL": "https://env.invalid",
+                                                        "OPENAI_MODEL": "", "OPENAI_API_KEY": "fake=key#literal"})
+                self.assertNotIn("OPENAI_API_KEY", os.environ)
+
+    def test_live_smoke_redacts_every_artifact_and_cli_error(self):
+        key = 'fictional"key\\token/é'
+        escaped = json.dumps(key)[1:-1]
+        alternate = r"\u0066" + escaped[1:]
+        double_escaped = json.dumps(escaped)[1:-1]
+        leak = " | ".join((key, escaped, alternate, double_escaped))
+        first = fragment("B", "We compared Target as a baseline.")
+        extra = fragment("R", "We report results for Target.", "Results")
+        last = fragment("L", "We adopted Target as our encoder.")
+        replies = [wire(dict(proposal([claim(first, "baseline_comparison")], "Results"), reason=leak)),
+                   HTTPError("https://example.invalid", 503, leak, {}, io.BytesIO(leak.encode())),
+                   wire(proposal([dict(claim(last, "method_adoption"), label=leak)]))]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env").write_text(f"OPENAI_BASE_URL=https://example.invalid\n"
+                                       f"OPENAI_API_KEY='{key}'\nOPENAI_MODEL=fixture\n", encoding="utf-8")
+            src, pool, out = root / "input.json", root / "extra.json", root / "out"
+            doc = envelope("audit", [dict(record("p1", first), detail=leak), record("p2", last)])
+            src.write_text(json.dumps(doc), encoding="utf-8")
+            pool.write_text(json.dumps(envelope("audit", [record("p1", extra)])), encoding="utf-8")
+            argv = ["assessment", str(src), "--expansions", str(pool), "--output", str(out),
+                    "--model-calls", "3", "--live", "--raw-responses"]
+            with (patch("scholar_reference_agent.config.REPO_ROOT", root), patch.dict(os.environ, clear=True),
+                  patch("scholar_reference_agent.assessment.models.https_opener") as opener,
+                  patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                  patch("sys.stderr", new_callable=io.StringIO) as stderr):
+                send = opener.return_value.open
+                send.side_effect = replies
+                with patch.object(sys, "argv", argv):
+                    self.assertEqual(main(), 0)
+                with patch.object(sys, "argv", [*argv, "--bad=" + leak]):
+                    with self.assertRaises(SystemExit) as usage:
+                        main()
+                self.assertEqual(usage.exception.code, 2)
+                self.assertIn("[REDACTED]", stderr.getvalue())
+                self.assertEqual(send.call_count, 3)
+                for sent in send.call_args_list:
+                    req, = sent.args
+                    self.assertTrue(req.get_header("Authorization") == "Bearer " + key)
+                    self.assertEqual(json.loads(req.data)["model"], "fixture")
+                artifacts = {p.name: p.read_text(encoding="utf-8") for p in out.iterdir()}
+            self.assertEqual(set(artifacts), {"evidence.json", "assessment-events.json", "contexts.json",
+                                              "raw-responses.jsonl"})
+            rows = [json.loads(line) for line in artifacts.pop("raw-responses.jsonl").splitlines()]
+            docs = {name: json.loads(body) for name, body in artifacts.items()}
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(rows[1]["http_status"], 503)
+            self.assertEqual(rows[1]["response"], " | ".join(["[REDACTED]"] * 4))
+            self.assertIn("[REDACTED]", rows[0]["response"])
+            self.assertEqual(sum(e["metrics"]["model_calls_used"]
+                                 for e in docs["assessment-events.json"]["items"]), 3)
+            for artifact in artifacts.values():
+                self.assertIn("[REDACTED]", artifact)
+            for output in (*artifacts.values(), repr(rows), repr(docs), stdout.getvalue(), stderr.getvalue()):
+                for spelling in (key, escaped, alternate, double_escaped):
+                    self.assertTrue(spelling not in output)
+
+    def test_transport_exception_has_only_redacted_diagnostics(self):
+        key = 'fictional"key'
+        escaped = json.dumps(key)[1:-1]
+        model = OpenAICompatibleModel("https://example.invalid", "mock", key)
+        with patch.object(model._opener, "open", side_effect=URLError(f"{key} / {escaped}")):
+            with self.assertRaises(ValueError) as error:
+                model.propose(("target", "citing"), [], ())
+        formatted = "".join(traceback.format_exception(error.exception))
+        self.assertIn("[REDACTED] / [REDACTED]", formatted)
+        self.assertTrue(key not in formatted and escaped not in formatted)
+        self.assertIsNone(error.exception.__context__)
+
     def test_model_cannot_publish_personal_endorsement(self):
         f = fragment("Q", "Target achieved outstanding accuracy.")
         assertion = claim(f, "explicit_praise", finding="Prof. A personally endorses Target.")

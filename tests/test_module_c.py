@@ -308,6 +308,83 @@ class AssessmentTests(unittest.TestCase):
         for phrase in ("20 Newsgroups", "20 topics", "qualitatively", "噪声较少", "occasionally conflated"):
             self.assertIn(phrase, item["assessment"])
 
+    def test_live_smoke_short_baseline_reaches_expansion(self):
+        def reply(req, timeout):
+            messages = json.loads(req.data)["messages"]
+            payload = json.loads(messages[1]["content"])
+            frags = payload["fragments"]
+            if payload["available_sections"]:
+                self.assertEqual([f["fragment_id"] for f in frags], ["S3-B"])
+                self.assertEqual(payload["available_sections"], ["6.1 Model Comparison"])
+                baseline = claim(frags[0], "baseline_comparison", "CombinedTM, FASTopic, and ECRTM")
+                baseline["conditions"] = [{key: frags[0][key] for key in ("fragment_id", "locator", "quote")}]
+                response = {"claims": [baseline], "expand_section": None, "reason": "基线"}
+            else:
+                self.assertEqual([f["fragment_id"] for f in frags], ["S3-B", "S3-6.1"])
+                response = OfflineModel().propose((), frags, ())
+            return io.BytesIO(json.dumps({"choices": [{"message": {"content": json.dumps(response)}}]}).encode())
+
+        model = OpenAICompatibleModel("https://example.invalid/v1", "demo", "test")
+        with patch.object(model._opener, "open", side_effect=reply) as send:
+            run = assess_run(self.source, model, Budget(0, 2))
+        self.assertEqual(send.call_count, 2)
+        s3 = run.evidence["items"][0]
+        self.assertEqual(s3["decision"], "included")
+        self.assertEqual(set(s3["labels"]), {"baseline_comparison", "explicit_praise", "criticism"})
+        self.assertIn("20 Newsgroups", s3["assessment"])
+        assess, expand = run.events["items"][:2]
+        self.assertEqual((assess["outcome"], expand["action"], expand["outcome"]), ("ok", "expand_context", "ok"))
+        self.assertIn("6.1 Model Comparison", expand["detail"])
+
+    def test_live_smoke_empty_or_background_mrag_is_filtered(self):
+        doc = read_document(DATA / "contexts.json")
+        doc["items"] = doc["items"][1:]
+        source = JsonContexts(doc)
+        frag = doc["items"][0]["fragments"][0]
+        for findings, labels in (([], []),
+                                 ([claim(frag, "background_mention", "We could extend our dataset")],
+                                  ["background_mention"])):
+            with self.subTest(labels=labels):
+                result = {"claims": findings, "expand_section": None, "reason": "Future plan"}
+                model = Mock(propose=Mock(return_value=result))
+                run = assess_run(source, model, Budget(0, 1))
+                item, = run.evidence["items"]
+                self.assertEqual((item["decision"], item["labels"]), ("filtered", labels))
+                self.assertEqual([e["outcome"] for e in run.events["items"]], ["ok"])
+                if not labels:
+                    self.assertIn("未构成实质性采用、复用、扩展或正面评价", item["assessment"])
+
+    def test_live_smoke_reassessment_keeps_valid_findings_after_bad_condition_and_combined_quote(self):
+        doc = read_document(DATA / "contexts.json")
+        baseline = doc["items"][0]["fragments"][0]
+        comparison = read_document(DATA / "expansions.json")["items"][0]["fragments"][0]
+        first = claim(baseline, "baseline_comparison")
+        setting = {"fragment_id": comparison["fragment_id"], "locator": comparison["locator"],
+                   "quote": "we will focus on the models (among those evaluated above) which "
+                            "extract 20 topics from the 20 Newsgroups dataset"}
+        wrongly_qualified = dict(first, conditions=[setting], finding="将20个主题用于所有基线比较")
+        combined = claim(comparison, "explicit_praise",
+                         "FASTopic’s topics were even more informative, and contained less noise, "
+                         "but occasionally conflated two conceptually distinct topics into one.")
+        combined["conditions"] = [setting]
+        model = Mock(propose=Mock(side_effect=[
+            {"claims": [first], "expand_section": "6.1 Model Comparison",
+             "reason": "the lead author highly recommends this method"},
+            {"claims": [wrongly_qualified, combined], "expand_section": None, "reason": ""},
+            {"claims": [], "expand_section": None, "reason": ""},
+        ]))
+        result = assess_run(self.source, model, Budget(0, 3))
+        s3, mrag = result.evidence["items"]
+        self.assertEqual((s3["decision"], s3["labels"]),
+                         ("included", ["baseline_comparison", "explicit_praise", "criticism"]))
+        for phrase in ("20 Newsgroups", "20 topics", "qualitatively", "occasionally conflated"):
+            self.assertIn(phrase, s3["assessment"])
+        self.assertNotIn(wrongly_qualified["finding"], s3["assessment"])
+        self.assertEqual(mrag["decision"], "filtered")
+        expand = result.events["items"][1]
+        self.assertEqual((expand["action"], expand["outcome"]), ("expand_context", "ok"))
+        self.assertEqual(expand["trigger"], "读取更多正文核查引用用途。")
+
     def test_online_failures_are_rejected_after_one_charged_attempt(self):
         frag = next(iter(self.source.records()))["fragments"][0]
         def wire(payload):
