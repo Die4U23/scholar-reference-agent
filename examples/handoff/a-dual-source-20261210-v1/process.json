@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.0",
+  "run_id": "a-dual-source-20261210-v1",
+  "items": [
+    {
+      "event_id": "A001",
+      "timestamp": "2026-12-10T10:46:39Z",
+      "stage": "search",
+      "target_work_id": "doi:10.52202/079017-2683",
+      "citing_work_id": null,
+      "action": "semantic_scholar_supplement",
+      "trigger": "OpenAlex 主检索已完成",
+      "outcome": "ok",
+      "detail": "响应 30 条，可识别 30 条。下页 offset 为 30，本轮仅取首批。 查询 https://api.semanticscholar.org/graph/v1/paper/ARXIV:2405.17978/citations?offset=0&limit=30&fields=title%2Cyear%2CpublicationDate%2CexternalIds%2CopenAccessPdf%2Cauthors%2Curl",
+      "artifact_refs": [
+        "works.json#doi:10.52202/079017-2683",
+        "candidates.json#doi:10.52202/079017-2683"
+      ],
+      "metrics": {
+        "fetched_count": 30
+      },
+      "budget_remaining": {
+        "requests": 91,
+        "model_calls": 30
+      }
+    },
+    {
+      "event_id": "A002",
+      "timestamp": "2026-12-10T10:46:40Z",
+      "stage": "search",
+      "target_work_id": "doi:10.52202/079017-2683",
+      "citing_work_id": null,
+      "action": "retrieval_finished",
+      "trigger": "已核验代表作输入",
+      "outcome": "ok",
+      "detail": "取得 OpenAlex 记录 113 条、Semantic Scholar 记录 30 条，合并与筛选后输出 20 篇候选。",
+      "artifact_refs": [
+        "works.json#doi:10.52202/079017-2683",
+        "candidates.json#doi:10.52202/079017-2683"
+      ],
+      "metrics": {
+        "retrieved_count": 143,
+        "unique_count": 112,
+        "excluded_count": 2,
+        "semantic_scholar_only_unique_count": 1,
+        "semantic_scholar_only_selected_count": 1,
+        "openalex_retrieved_count": 113,
+        "semantic_scholar_retrieved_count": 30
+      },
+      "budget_remaining": {
+        "requests": 91,
+        "model_calls": 30
+      }
+    },
+    {
+      "event_id": "A003",
+      "timestamp": "2026-12-10T10:46:42Z",
+      "stage": "search",
+      "target_work_id": "doi:10.18653/v1/2025.acl-long.901",
+      "citing_work_id": null,
+      "action": "semantic_scholar_supplement",
+      "trigger": "OpenAlex 主检索已完成",
+      "outcome": "ok",
+      "detail": "响应 30 条，可识别 30 条。下页 offset 为 30，本轮仅取首批。 查询 https://api.semanticscholar.org/graph/v1/paper/ARXIV:2412.13670/citations?offset=0&limit=30&fields=title%2Cyear%2CpublicationDate%2CexternalIds%2CopenAccessPdf%2Cauthors%2Curl",
+      "artifact_refs": [
+        "works.json#doi:10.18653/v1/2025.acl-long.901",
+        "candidates.json#doi:10.18653/v1/2025.acl-long.901"
+      ],
+      "metrics": {
+        "fetched_count": 30
+      },
+      "budget_remaining": {
+        "requests": 89,
+        "model_calls": 30
+      }
+    },
+    {
+      "event_id": "A004",
+      "timestamp": "2026-12-10T10:46:42Z",
+      "stage": "search",
+      "target_work_id": "doi:10.18653/v1/2025.acl-long.901",
+      "citing_work_id": null,
+      "action": "retrieval_finished",
+      "trigger": "已核验代表作输入",
+      "outcome": "ok",
+      "detail": "取得 OpenAlex 记录 71 条、Semantic Scholar 记录 30 条，合并与筛选后输出 20 篇候选。",
+      "artifact_refs": [
+        "works.json#doi:10.18653/v1/2025.acl-long.901",
+        "candidates.json#doi:10.18653/v1/2025.acl-long.901"
+      ],
+      "metrics": {
+        "retrieved_count": 101,
+        "unique_count": 73,
+        "excluded_count": 1,
+        "semantic_scholar_only_unique_count": 3,
+        "semantic_scholar_only_selected_count": 1,
+        "openalex_retrieved_count": 71,
+        "semantic_scholar_retrieved_count": 30
+      },
+      "budget_remaining": {
+        "requests": 89,
+        "model_calls": 30
+      }
+    }
+  ]
+}

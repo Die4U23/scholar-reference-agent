@@ -21,9 +21,13 @@
 - `Version` 对象包含 `version_id`（论文对内唯一）、`kind`（`published`、`preprint`、`accepted_manuscript` 或 `unknown`）、`url`（公开正文入口）和 `format`（`html`、`pdf` 或 `unknown`）。
 - `Paper` 对象包含 `work_id`、`title`、`ids`（已核对的 `doi`、`arxiv`、`openalex`、`s2` 等 ID 对象）、`authors`（`Author[]`）、`publication_year`（整数或空）、`first_public_date`（最早已知公开日期或空）、`versions`（`Version[]`）和 `sources`（`SourceRef[]`）。版本号进入 `version_id`，论文 ID 归并后保持稳定。
 
+首次检索产物见 [B 组交接记录与真实样本](group-b-handoff.md)。当同一论文归并出多个同类 ID 时，主 ID 留在原字段，其余记录在同名的 `*_aliases` 字符串数组中。
+
 ## A · 代表作与后续施引检索
 
 输入沿用 `scholar`、`scope` 和可选 `focus`。本版新增可选 `seed_works`，由按联调优先级排列的论文标识构成，可为空。A 根据老师身份与发表记录核验这些起点，并记录筛选理由。配置中的时间区间含首尾；施引时间与最早公开日期比较。日期不确定的候选可保留，需将时间关系标为 `uncertain` 并给出原因。
+
+`seed_works` 为空或命令指定 `--discover` 时，检索先核对同名作者与教师发表记录，再筛选代表作。过程记录新增 `resolve_author` 和 `representatives_selected` 事件，记录作者候选数、已审查发表记录数及入选数。自动模式与指定种子模式使用相同的候选文件接口。
 
 | 文件 | 字段 | 用途 |
 | --- | --- | --- |
@@ -31,6 +35,8 @@
 | `candidates.json` | `target_work_id`、`citing_paper: Paper`、`citation_sources: SourceRef[]`、`chronology: string`、`priority: int`、`selection_reason: string` | 每项一个去重后的论文对，`citing_paper.work_id` 即其他文件的 `citing_work_id`。时间关系为 `after_target`、`uncertain` 或 `before_target`，同一代表作的排序从 1 开始。已证实早于目标公开的记录计入过程排除数。 |
 
 A 同时发出按代表作汇总的检索完成事件。事件 `metrics` 包含 `retrieved_count`（合并前的图谱记录数）、`unique_count`（跨来源去重后的论文对数）和 `excluded_count`（去重后因时间、筛选规则等排除的对数）。未纳入候选上限的论文对保留在 `unique_count`，因此 D 可以据此说明筛选覆盖。
+
+双源检索另发出 `semantic_scholar_supplement` 事件，记录首批响应、查询地址和可用的下一页偏移量。检索完成事件可附分来源记录数、仅 Semantic Scholar 找到的去重数和入选数。两库命中的同一论文只占一个候选位置，`citation_sources` 保留两边的查询出处。
 
 ## B · 正文状态和引用定位
 

@@ -9,6 +9,7 @@
 - [项目规划、模块接口与四人分工](docs/project-plan.md)
 - [模块交接接口 v1.0](docs/interface-v1.md)
 - [吴小宝老师的代表作与全文联调样本](docs/teacher-1-selection.md)
+- [A 组首轮检索与 B 组交接](docs/group-b-handoff.md)
 
 ## 快速开始
 
@@ -20,11 +21,28 @@ python -m scholar_reference_agent validate-config examples/survey.example.json
 python -m scholar_reference_agent validate-config examples/survey.xiaobao-wu.json
 ```
 
-`validate-config` 校验输入文件的结构、时间窗口和调用预算。`survey.example.json` 是通用模板，`survey.xiaobao-wu.json` 是首轮真实调研输入。当前仓库提供命令行入口和配置校验，检索、正文核查与报告生成在后续迭代实现。
+`validate-config` 校验输入文件的结构、时间窗口和调用预算。`survey.example.json` 是通用模板，`survey.xiaobao-wu.json` 是首轮真实调研输入。
+
+运行以下命令可对两篇已核验代表作做后续施引检索。OpenAlex 为主来源，若 `scope.sources` 含 `semantic_scholar`，则匿名补查各代表作的首批结果。补查失败时保留主检索结果并记录原因。每次复跑使用新的输出目录。
+
+```powershell
+python -m scholar_reference_agent retrieve examples/survey.xiaobao-wu.json --seed-evidence examples/xiaobao-wu-seed-evidence.json --output runs/a-dual-source-rerun
+```
+
+命令生成 `works.json`、`candidates.json`、`process.json` 和 `input.json`。正文定位与引用判断由后续模块读取这些产物。
+
+使用 `--discover` 可自动核对同名作者并筛选代表作。它读取已核验清单中的发表页面和身份线索，再用公开发表列表复核图谱结果。清单中的已核验论文可补足图谱缺失的作者 ID 或公开日期。
+
+```powershell
+python -m scholar_reference_agent retrieve examples/survey.xiaobao-wu.json --seed-evidence examples/xiaobao-wu-seed-evidence.json --discover --output runs/a-discovery-rerun
+python -m unittest discover -s tests -v
+```
+
+[A 组自动筛选验收](docs/project-plan.md#a-组自动筛选验收)记录真实运行、候选筛选规则和产物。
 
 | 路径 | 用途 |
 | --- | --- |
-| `scholar_reference_agent/` | 命令行入口与配置读取 |
+| `scholar_reference_agent/` | 命令行入口、配置读取与双源施引检索 |
 | `examples/survey.example.json` | 调研输入和预算示例 |
 | `docs/` | 作业原文、调研与开发计划 |
 
