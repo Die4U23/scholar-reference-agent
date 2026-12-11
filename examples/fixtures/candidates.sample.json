@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "run_id": "fixture-s3",
+  "items": [
+    {
+      "target_work_id": "doi:10.52202/079017-2683",
+      "citing_paper": {
+        "work_id": "doi:10.18653/v1/2025.acl-long.32",
+        "title": "S3 - Semantic Signal Separation",
+        "ids": {
+          "doi": "10.18653/v1/2025.acl-long.32"
+        },
+        "authors": [
+          {
+            "name": "Márton Kardos",
+            "affiliations": [],
+            "ids": {}
+          }
+        ],
+        "publication_year": 2025,
+        "first_public_date": null,
+        "versions": [
+          {
+            "version_id": "acl-pdf",
+            "kind": "published",
+            "url": "https://aclanthology.org/2025.acl-long.32.pdf",
+            "format": "pdf"
+          }
+        ],
+        "sources": []
+      },
+      "citation_sources": [
+        {
+          "provider": "ACL Anthology",
+          "url": "https://aclanthology.org/2025.acl-long.32/",
+          "retrieved_at": "2026-12-10T00:00:00Z"
+        }
+      ],
+      "chronology": "after_target",
+      "priority": 1,
+      "selection_reason": "teacher-1-selection.md 已人工核对第 5 页 §4.3 与第 7 页 §6.1"
+    }
+  ]
+}

@@ -13,9 +13,12 @@
 
 ## 快速开始
 
-在仓库根目录使用 Python 3.11 或更新版本。初始化版本仅依赖 Python 标准库。
+在仓库根目录使用 Python 3.11 或更新版本。学术检索仅依赖 Python 标准库；全文定位额外使用 requests、pypdf、beautifulsoup4 和 tenacity。
 
 ```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
 python -m scholar_reference_agent --help
 python -m scholar_reference_agent validate-config examples/survey.example.json
 python -m scholar_reference_agent validate-config examples/survey.xiaobao-wu.json
@@ -31,6 +34,14 @@ python -m scholar_reference_agent retrieve examples/survey.xiaobao-wu.json --see
 
 命令生成 `works.json`、`candidates.json`、`process.json` 和 `input.json`。正文定位与引用判断由后续模块读取这些产物。
 
+B 组可直接使用 A 的交接文件下载全文、缓存公开版本并定位引用。`--max-per-work` 对应每篇代表作的全文核查预算，超出预算的论文对记为 `not_checked_budget`。
+
+```powershell
+python -m scholar_reference_agent locate --works examples/handoff/a-dual-source-20261210-v1/works.json --candidates examples/handoff/a-dual-source-20261210-v1/candidates.json --out runs/b-fulltext-rerun/contexts.json --max-per-work 8
+```
+
+输出包含实际阅读版本、正文短引、引用标记、参考文献条目和页码或小节位置。下载缓存保存在 `.cache/fulltext/`，不会提交到仓库。
+
 使用 `--discover` 可自动核对同名作者并筛选代表作。它读取已核验清单中的发表页面和身份线索，再用公开发表列表复核图谱结果。清单中的已核验论文可补足图谱缺失的作者 ID 或公开日期。
 
 ```powershell
@@ -42,7 +53,7 @@ python -m unittest discover -s tests -v
 
 | 路径 | 用途 |
 | --- | --- |
-| `scholar_reference_agent/` | 命令行入口、配置读取与双源施引检索 |
+| `scholar_reference_agent/` | 命令行入口、配置读取、双源施引检索与全文定位 |
 | `examples/survey.example.json` | 调研输入和预算示例 |
 | `docs/` | 作业原文、调研与开发计划 |
 
