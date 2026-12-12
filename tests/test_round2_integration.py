@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from scholar_reference_agent.assessment import Budget, assess_run, read_anchor
 from scholar_reference_agent.assessment.contexts import JsonContexts, envelope
-from scholar_reference_agent.assessment.models import OfflineModel, OpenAICompatibleModel, claim
+from scholar_reference_agent.assessment.models import OfflineModel, OpenAICompatibleModel, archived_claim, claim
 from tests.test_assessment_audit import fragment, proposal, record, wire
 
 
@@ -24,10 +24,9 @@ def brinelens_case():
                      {"object": name, "metric": "微弱衍射环的重建准确率", "direction": "更高",
                       "conditions": "12 开尔文"})
     positive["conditions"] = [dict(fragment_id="BL1", locator=f["locator"], quote="at 12 kelvin")]
-    caveat = claim(f, "criticism", "underestimated the size of grain-boundary voids",
-                   "BrineLens 低估了晶界孔洞的尺寸")
+    caveat = claim(f, "criticism", "underestimated the size of grain-boundary voids")
     spectra = claim(f, "explicit_praise", "even more informative, and contained less noise when reconstructing spectra",
-                    "光谱重建的信息量更高、噪声更少")
+                    {"object": name, "metric": "噪声", "direction": "更少"})
     return source, proposal([positive, caveat, spectra])
 
 
@@ -62,7 +61,8 @@ class SecondAuditTests(unittest.TestCase):
             for phrase in phrases:
                 with self.subTest(field=field, phrase=phrase):
                     finding = phrase if field == "free text" else {**original["finding"], field: phrase}
-                    model = Mock(propose=Mock(return_value=proposal([dict(original, finding=finding)])))
+                    candidate = archived_claim(dict(original, finding=finding))
+                    model = Mock(propose=Mock(return_value=proposal([candidate])))
                     row, = assess_run(source, model, Budget(0, 1)).evidence["items"]
                     self.assertEqual(row["decision"], "included")
                     self.assertIn("施引论文作者团队：", row["assessment"])
@@ -76,7 +76,7 @@ class SecondAuditTests(unittest.TestCase):
                                  ("李教授强烈推荐 BrineLens", "included"),
                                  ("Prof. X endorses BrineLens，效果很好", "included")):
             with self.subTest(detail=detail):
-                c = dict(response["claims"][0], finding=detail)
+                c = archived_claim(dict(response["claims"][0], finding=detail))
                 run = assess_run(source, Mock(propose=Mock(return_value=proposal([c]))), Budget(0, 1))
                 e, = run.evidence["items"]
                 self.assertEqual(e["decision"], expected)
@@ -98,8 +98,15 @@ class SecondAuditTests(unittest.TestCase):
             for term in ("faint diffraction rings", "grain-boundary voids"):
                 self.assertIn(term, e["assessment"])
         text = online_result.evidence["items"][0]["assessment"]
-        for description in ("微弱衍射环的重建准确率更高", "12 开尔文", "低估了晶界孔洞", "光谱重建"):
+        for description in ("微弱衍射环的重建准确率更高", "12 开尔文", "噪声更少"):
             self.assertIn(description, text)
+        self.assertIn("underestimated the size of grain-boundary voids", text)
+        self.assertIn("when reconstructing spectra", text)
+        for item, detail in zip(response["claims"][1:], ("BrineLens 低估了晶界孔洞的尺寸", "光谱重建的信息量更高、噪声更少")):
+            item.update(archived_claim(dict(item, finding=detail)))
+        replay = assess_run(src, Mock(propose=Mock(return_value=response)), Budget(0, 1))
+        for description in ("低估了晶界孔洞", "光谱重建"):
+            self.assertIn(description, replay.evidence["items"][0]["assessment"])
 
     def test_prevalidated_offset_is_used_in_the_second_sentence(self):
         text = "Target was excellent during recalibration. Other failed during calibration."

@@ -32,7 +32,8 @@ python -m scholar_reference_agent.assessment examples/module-c/contexts.json --e
 - D 按 `target_work_id` 分组，从 `evidence.json` 的 `decision == "unknown"` 直接计 `unknown_count`。全文尝试、取得、定位三项各按 v1 定义的正文状态集合计数，使用 C 快照的 `status`（对应证据的 `context_status`）。v1 的证据记录没有独立的 `reason` 字段。对人可读的未知原因在 `assessment`，对应 `stop` 事件的 `trigger` 通过 `artifact_refs` 关联同一条证据；B 的正文处理说明保存在快照的 `detail`。
 - `assessment-events.json` 保存 C 的事件供 D 合并到 `process.json`。扩读事件的 `detail` 记录目标章节和调用前后预算，`metrics.model_calls_used` 是该事件实际消耗，`budget_remaining` 记录动作后的余额。
 - 单对默认最多扩读一次。初判后仍需补查、但预算或扩读次数耗尽时，保留已确认的片段和标签，最终判定为 `unknown`。尚未轮到的论文对保留 B 的正文状态。所有评价归属于施引论文团队，`author_checks: []` 表示本次没有独立核验身份或头衔。
-- 默认的 `OfflineModel` 依靠英语分句、谓词和原文条件生成候选判断。在线可用 `--live` 读取 `OPENAI_MODEL`，也可用 `--model 模型调用名` 显式指定。两种客户端共用锚点与归属判定。模型可提供中文 `finding`，或含 `object`、`metric`、`direction` 和可选 `conditions` 的描述对象。条件另外提交原文锚点。标签被纠正或触及个人背书时，采用校验器的团队表述。
+- 默认的 `OfflineModel` 依靠英语分句、谓词和原文条件生成候选判断。在线可用 `--live` 读取 `OPENAI_MODEL`，也可用 `--model 模型调用名` 显式指定。两种客户端共用锚点与归属判定。`finding` 可为 `null` 或描述对象，对象中 `object`、`metric`、`direction` 为非空字符串，可选的 `finding.conditions` 为字符串或 `null`。提案顶层的 `conditions` 仍是原文锚点数组。字段类型错误会使该论文对进入 `unknown`。标签被纠正或触及个人背书时，采用校验器的团队表述。
+- 离线回放旧版字符串描述时，在解析归档响应后对每条提案调用 `scholar_reference_agent.assessment.models.archived_claim`，再交给评估器。该转换保留旧文案，仍需通过原文和归属校验。
 - 已定位正文且核查完所有待查章节时，成功返回的空提案记为 `filtered`。复判撤回此前的实质支持判断时，记为 `unknown`，并在账本记录原因。
 - 在线客户端统一要求 HTTPS，拒绝重定向。响应可以是 JSON 对象文本或完整的单个代码围栏（允许省略语言标签）。超时、HTTP 错误、非法 JSON、锚点或目标归属校验失败，都只将当前论文对记为 `unknown`。该次调用记录 `outcome: failed` 和实际扣减的 1 次模型预算；后续论文对继续处理。模型调用总消耗等于所有事件的 `metrics.model_calls_used` 之和。
 - 短引须在父片段的同一段落内唯一定位，纯排版空白差异会还原成原文子串。独立页文 TSV 中 PDF 按 URL、页码、章节匹配；HTML 允许 `page` 留空，并使用 `paragraph` 列按 URL、章节、段落核对。

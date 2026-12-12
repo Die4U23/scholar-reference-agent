@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
-from scholar_reference_agent.assessment import Budget, assess_run, read_anchor
+from scholar_reference_agent.assessment import Budget, assess_run, read_anchor, validate_claims
 from scholar_reference_agent.assessment.__main__ import main, run_cli
 from scholar_reference_agent.assessment.contexts import JsonContexts, envelope, original_quote
-from scholar_reference_agent.assessment.models import OpenAICompatibleModel, claim
+from scholar_reference_agent.assessment.models import OpenAICompatibleModel, archived_claim, claim
 from scholar_reference_agent.assessment.redaction import Redactor
 from scholar_reference_agent.config import load_openai_settings
 
@@ -41,6 +41,249 @@ def wire(payload):
 
 
 class AuditTests(unittest.TestCase):
+    def test_invalid_finding_conditions_abort_without_disclosing_values(self):
+        key = "fictional'\"\\密钥é"
+        f = fragment("F", "Target was accurate.")
+        bad = claim(f, "explicit_praise", finding={
+            "object": "Target", "metric": "准确率", "direction": "更高", "conditions": {"echo": key},
+        })
+        with self.assertRaises(ValueError) as error:
+            validate_claims([bad], [f])
+        self.assertEqual(str(error.exception), "finding.conditions: dict")
+
+        raw = []
+        model = OpenAICompatibleModel("https://example.invalid", "fixture", key, raw_responses=raw)
+        source = JsonContexts(envelope("audit", [record("p", f)]))
+        with patch.object(model._opener, "open", return_value=wire(proposal([bad]))):
+            run = assess_run(source, model, Budget(0, 1))
+        item, = run.evidence["items"]
+        self.assertEqual((item["decision"], item["labels"], item["fragment_ids"]), ("unknown", [], []))
+        self.assertEqual(run.events["items"][0]["outcome"], "failed")
+        self.assertIn("finding.conditions: dict", run.events["items"][0]["detail"])
+        self.assertIn("[REDACTED]", raw[0]["response"])
+        variants = {key, repr(key), ascii(key), repr(key)[1:-1], ascii(key)[1:-1]}
+        variants |= {json.dumps(s, ensure_ascii=a)[1:-1] for s in variants for a in (True, False)}
+        outputs = [json.dumps(doc, ensure_ascii=False) for doc in (run.evidence, run.events, raw)]
+        outputs.append("".join(traceback.format_exception(error.exception)))
+        for output in outputs:
+            self.assertFalse(any(s in output for s in variants), "Credential spelling leaked")
+
+    def test_finding_types_are_checked_before_semantic_rejection(self):
+        f = fragment("F", "Target was accurate.")
+        good = claim(f, "explicit_praise")
+        malformed = dict(good, quote="unread text")
+        for value in ("free text", [], 0, False):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, f"^finding: {type(value).__name__}$"):
+                validate_claims([good, dict(malformed, finding=value)], [f])
+        for field in ("object", "metric", "direction", "conditions"):
+            finding = {"object": "Target", "metric": "准确率", "direction": "更高", field: []}
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, rf"^finding\.{field}: list$"):
+                validate_claims([good, dict(malformed, finding=finding)], [f])
+
+    def test_numeric_citation_groups_only_support_background(self):
+        for marker in ("[12, 13]", "[12, 13, 14]", "[12-14]", "[12–14]", "[12; 13]"):
+            background = f"Previous studies proposed benchmarks {marker}."
+            f = dict(fragment("F", background), citation_marker=marker)
+            self.assertEqual(validate_claims([claim(f, "background_mention")], [f])[0].label,
+                             "background_mention")
+            for label, text in (
+                ("explicit_praise", f"The methods {marker} were accurate."),
+                ("criticism", f"The methods {marker} were costly."),
+                ("extension", f"We extended {marker}."),
+                ("resource_reuse", f"We reused {marker}."),
+                ("method_adoption", f"We adopted {marker}."),
+            ):
+                f = dict(fragment("F", text), citation_marker=marker)
+                with self.subTest(marker=marker, label=label), self.assertRaisesRegex(ValueError, "attributed"):
+                    validate_claims([claim(f, label)], [f])
+
+    def test_pipe_rows_cannot_supply_a_predicate(self):
+        for label, text in (("explicit_praise", "Target | higher accuracy | 0.91"),
+                            ("criticism", "Target | higher error | 0.91"),
+                            ("baseline_comparison", "Target | baseline | 0.91"),
+                            ("method_adoption", "We adopted Target | 0.91"),
+                            ("resource_reuse", "We reused Target | 0.91"),
+                            ("extension", "We extended Target | 0.91")):
+            f = fragment("F", text)
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "attributed"):
+                validate_claims([claim(f, label)], [f])
+
+    def test_mixed_exact_and_line_hyphen_matches_are_ambiguous(self):
+        text = "Both signifi-cant and significant matter."
+        with self.assertRaisesRegex(ValueError, "Ambiguous quote"):
+            original_quote("significant", text)
+        span = original_quote("signifi-cant", text)
+        self.assertEqual((span.start, span.end), (5, 17))
+        self.assertEqual(text[span.start:span.end], "signifi-cant")
+        self.assertEqual(span.exact_text, text[span.start:span.end])
+
+    def test_condition_identical_to_main_quote_is_not_rendered_twice(self):
+        full_quote = "Target was accurate at room temperature."
+        setting_quote = "at room temperature"
+        f = fragment("Q", full_quote, "Results", quote="Target was accurate")
+        source = JsonContexts(envelope("audit", [record("p1", f)]))
+        anchor = {"fragment_id": "Q", "locator": f["locator"]}
+        for keep_setting in (False, True):
+            with self.subTest(keep_setting=keep_setting):
+                proposed = archived_claim(dict(claim(f, "explicit_praise", full_quote), finding="准确"))
+                proposed["conditions"] = [dict(anchor, quote=full_quote.replace(" was ", "  was  "))]
+                if keep_setting:
+                    proposed["conditions"].append(dict(anchor, quote=setting_quote))
+                model = Mock(propose=Mock(return_value=proposal([proposed])))
+                run = assess_run(source, model, Budget(0, 1))
+                item, = run.evidence["items"]
+                self.assertEqual((item["decision"], item["labels"]), ("included", ["explicit_praise"]))
+                self.assertEqual(run.events["items"][0]["outcome"], "ok")
+                derived = {frag["quote"]: frag["fragment_id"] for frag in run.contexts["items"][0]["fragments"]
+                           if frag["fragment_id"] in item["fragment_ids"]}
+                assessment = item["assessment"]
+                self.assertEqual(assessment.count(full_quote), 1)
+                self.assertEqual(assessment.count(f"[{derived[full_quote]}]"), 1)
+                self.assertIn("准确（", assessment)
+                if keep_setting:
+                    self.assertEqual(set(derived), {full_quote, setting_quote})
+                    self.assertIn(f"在以下实验条件下（{setting_quote} [{derived[setting_quote]}]）", assessment)
+                else:
+                    self.assertEqual(set(derived), {full_quote})
+                    self.assertNotIn("在以下实验条件下", assessment)
+
+    def test_optional_conditions_without_canonical_quotes_are_skipped(self):
+        f = fragment("Q", "Target was accurate at room temperature.", "Results")
+        condition = {"fragment_id": "Q", "locator": f["locator"]}
+        good = dict(condition, quote="at room temperature")
+        source = JsonContexts(envelope("audit", [record("p1", f)]))
+        for missing in ({}, {"quote": None}, {"quote": ""}, {"quote": " \t"},
+                        {"verbatim_quote": "at 99 kelvin"}):
+            for keep_valid in (False, True):
+                with self.subTest(missing=missing, keep_valid=keep_valid):
+                    proposed = claim(f, "explicit_praise", "Target was accurate",
+                                     finding={"object": "Target", "metric": "准确率",
+                                              "direction": "更高", "conditions": "99开尔文"})
+                    proposed["conditions"] = [dict(condition, **missing)] + ([good] if keep_valid else [])
+                    model = Mock(propose=Mock(return_value=proposal([proposed])))
+                    run = assess_run(source, model, Budget(0, 1))
+                    item, = run.evidence["items"]
+                    self.assertEqual((item["decision"], item["labels"]), ("included", ["explicit_praise"]))
+                    self.assertEqual(run.events["items"][0]["outcome"], "ok")
+                    self.assertNotIn("99", item["assessment"])
+                    self.assertEqual("在以下实验条件下（at room temperature" in item["assessment"], keep_valid)
+
+    def test_malformed_condition_types_still_reject_and_redact(self):
+        key = "fictional'\"\\clé"
+        f = fragment("Q", "Target was accurate.")
+        bad = (
+            ({"quote": {"upstream": key}}, "Missing or invalid quote"),
+            ({"quote": [key]}, "Missing or invalid quote"),
+            ({"locator": key}, "locator"),
+            ({"verbatim_quote": {"upstream": key}}, "Invalid field on a condition without a quote"),
+        )
+        records, replies = [], []
+        for index, (fields, _) in enumerate(bad, 1):
+            frag = dict(f, fragment_id=f"Q{index}")
+            good = claim(frag, "explicit_praise")
+            malformed = dict(good, conditions=[{"fragment_id": frag["fragment_id"],
+                                                 "locator": frag["locator"], **fields}])
+            records.append(record(f"p{index}", frag))
+            replies.append(wire(proposal([good, malformed])))
+
+        with tempfile.TemporaryDirectory() as temp:
+            src, out = Path(temp) / "input.json", Path(temp) / "out"
+            src.write_text(json.dumps(envelope("audit", records)), encoding="utf-8")
+            argv = ["assessment", str(src), "--output", str(out), "--model-calls", str(len(bad)),
+                    "--live", "--raw-responses"]
+            with (patch.object(sys, "argv", argv),
+                  patch.dict(os.environ, OPENAI_API_KEY=key, OPENAI_BASE_URL="https://example.invalid",
+                             OPENAI_MODEL="fixture", clear=True),
+                  patch("scholar_reference_agent.assessment.models.https_opener") as opener,
+                  patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                  patch("sys.stderr", new_callable=io.StringIO) as stderr):
+                opener.return_value.open.side_effect = replies
+                self.assertEqual(main(), 0)
+            artifacts = {p.name: p.read_text(encoding="utf-8") for p in out.iterdir()}
+        evidence = json.loads(artifacts["evidence.json"])["items"]
+        events = json.loads(artifacts["assessment-events.json"])["items"]
+        self.assertTrue(all(item["decision"] == "unknown" and not item["labels"] for item in evidence))
+        failed = [event for event in events if event["outcome"] == "failed"]
+        for event, (_, diagnostic) in zip(failed, bad, strict=True):
+            self.assertIn(diagnostic, event["detail"])
+        quoted = (repr(key), ascii(key))
+        variants = {key, *quoted, *(value[1:-1] for value in quoted)}
+        variants |= {json.dumps(value, ensure_ascii=flag)[1:-1] for value in variants for flag in (True, False)}
+        for text in (*artifacts.values(), stdout.getvalue(), stderr.getvalue()):
+            self.assertTrue(all(value not in text for value in variants), "Credential spelling leaked")
+        self.assertIn("[REDACTED]", artifacts["raw-responses.jsonl"])
+
+    def test_claim_noise_isolated_with_zero_survivors_still_unknown(self):
+        criticism = "The existing Target (Author et al., 2024) excessively focuses on marginal cases."
+        f = fragment("Q", criticism + " Target 0.25 Altair 0.8.")
+        good = claim(f, "criticism", criticism, {"object": "Target", "metric": "范围", "direction": "过窄",
+                                                 "conditions": "未经核验的条件说明"})
+        table = claim(f, "baseline_comparison", "Target 0.25 Altair 0.8.")
+        bad_condition = dict(good, conditions=[{"fragment_id": "Q", "locator": f["locator"],
+                                               "quote": "at 99 kelvin"}])
+        source = JsonContexts(envelope("audit", [record("p1", f)]))
+        for claims, expected in (([table, bad_condition, good], "filtered"),
+                                 ([table, bad_condition], "unknown")):
+            with self.subTest(expected=expected):
+                online = OpenAICompatibleModel("https://example.invalid", "fixture", "test")
+                budget = Budget(0, 1)
+                with patch.object(online._opener, "open", return_value=wire(proposal(claims))):
+                    run = assess_run(source, online, budget)
+                item, = run.evidence["items"]
+                self.assertEqual(item["decision"], expected)
+                self.assertEqual(item["labels"], ["criticism"] if expected == "filtered" else [])
+                self.assertNotIn("0.25", item["assessment"])
+                self.assertNotIn("未经核验的条件说明", item["assessment"])
+                self.assertEqual(run.events["items"][0]["outcome"], "ok" if expected == "filtered" else "failed")
+                self.assertEqual(budget.model_calls, 0)
+
+    def test_invalid_claim_contract_aborts_despite_a_valid_sibling(self):
+        f = fragment("Q", "We adopted Target as our encoder.")
+        good = claim(f, "method_adoption")
+        source = JsonContexts(envelope("audit", [record("p1", f)]))
+        for malformed, diagnostic in ((dict(good, label={"untrusted": 1}), "Invalid label type: dict"),
+                                      (dict(good, locator="p.5"), "locator"),
+                                      (dict(good, fragment_id="unread"), "unread fragment"),
+                                      (dict(good, quote="invented text",
+                                            conditions=[dict(good, fragment_id="unread")]), "unread fragment")):
+            with self.subTest(diagnostic=diagnostic):
+                model = Mock(propose=Mock(return_value=proposal([good, malformed])))
+                result = assess_run(source, model, Budget(0, 1))
+                item, = result.evidence["items"]
+                self.assertEqual((item["decision"], item["labels"]), ("unknown", []))
+                self.assertIn(diagnostic, result.events["items"][0]["detail"])
+
+    def test_grouped_citation_only_supports_background_even_with_pdf_hyphen_noise(self):
+        group = "(Alpha et al., 2023; TargetAuthor et al., 2024; Beta et al., 2025)"
+        background = f"Prior studies proposed alternatives {group}."
+        source_quote = "This approach is costly and requires signifi-cant human effort."
+        f = fragment("Q", f"{background} {source_quote}", quote=background)
+        f["citation_marker"] = group.replace("; ", ";\n")
+        claims = [claim(f, "background_mention", background),
+                  claim(f, "criticism", source_quote.replace("signifi-cant", "significant"))]
+        online = OpenAICompatibleModel("https://example.invalid", "fixture", "test")
+        with patch.object(online._opener, "open", return_value=wire(proposal(claims))):
+            run = assess_run(JsonContexts(envelope("audit", [record("p1", f)])), online, Budget(0, 1))
+        item, = run.evidence["items"]
+        self.assertEqual((item["decision"], item["labels"]), ("filtered", ["background_mention"]))
+        self.assertEqual(run.contexts["items"][0]["fragments"][0]["citation_marker"], group)
+
+    def test_reflowed_pdf_quote_exports_original_hyphenation_and_offsets(self):
+        for break_form in ("signifi-cant", "signifi-\n cant"):
+            with self.subTest(break_form=break_form):
+                exact = f"Target was accurate even with {break_form} measurement noise."
+                f = fragment("Q", exact, quote="Target was accurate")
+                proposed = claim(f, "explicit_praise", exact.replace(break_form, "significant"))
+                model = Mock(propose=Mock(return_value=proposal([proposed])))
+                run = assess_run(JsonContexts(envelope("audit", [record("p1", f)])), model, Budget(0, 1))
+                item, = run.evidence["items"]
+                self.assertEqual(item["decision"], "included")
+                derived = run.contexts["items"][0]["fragments"][1]
+                self.assertEqual(derived["quote"], exact)
+                self.assertEqual(original_quote(derived["quote"], derived["context"]).exact_text, exact)
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            original_quote("significant", "Both signifi-cant and sign-ificant are present.")
+
     def test_cli_rejects_invalid_model_timeouts(self):
         for value, diagnostic in (("invalid", "invalid float value"), ("0", "必须为有限正数"),
                                   ("-1", "必须为有限正数"), ("nan", "必须为有限正数"),
@@ -214,7 +457,7 @@ class AuditTests(unittest.TestCase):
 
     def test_model_cannot_publish_personal_endorsement(self):
         f = fragment("Q", "Target achieved outstanding accuracy.")
-        assertion = claim(f, "explicit_praise", finding="Prof. A personally endorses Target.")
+        assertion = archived_claim(dict(claim(f, "explicit_praise"), finding="Prof. A personally endorses Target."))
         model = Mock(propose=Mock(return_value=proposal([assertion])))
         item, = assess_run(JsonContexts(envelope("audit", [record("p", f)])),
                            model, Budget(0, 1)).evidence["items"]

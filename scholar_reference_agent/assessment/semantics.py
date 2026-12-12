@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from .contexts import QuoteSpan
+from .contexts import EvidenceRejected, QuoteSpan
 
 SUPPORT = {"explicit_praise", "method_adoption", "resource_reuse", "extension"}
 DESCRIPTIONS = {"baseline_comparison": "将目标工作用于对比", "background_mention": "提及目标工作",
@@ -21,6 +21,9 @@ def words(pattern):
 BASELINE = words(r"(?:as (?:an? |the )?(?:baseline|comparator)|baselines?|"
                  r"(?:models|methods|systems) included in the experiment were|"
                  r"compar(?:e[ds]?|ing) (?:against|with|to))")
+TEAM_COMPARISON = words(r"we\s+(?:[\w-]+ly\s+)*compar(?:e|ed)")
+COMPARISON_QUALIFIER = words(r"across|using|in terms of|by|with respect to|on|for")
+COMPARABLE_TARGET = words(r"comparable to(?: the)?(?: (?:[\w-]+ )?(?:model|method|approach|system))?")
 ACTION = words(r"use[ds]?|using|reus(?:e[ds]?|ing)|adopt(?:s|ed|ing)?|appl(?:y|ies|ied)|"
                r"integrat(?:e[ds]?|ing)|incorporat(?:e[ds]?|ing)|extend(?:s|ed|ing)?|"
                r"expand(?:s|ed|ing)?|build(?:s)? on|built on|train(?:ed)? on|evaluat(?:e[ds]?|ing) on")
@@ -35,7 +38,9 @@ POSITIVE = words(r"excellent|outstanding|superior|effective|informative|accurat(
 NEGATIVE = words(r"inferior|worse|poor(?:ly)?|underperform\w*|struggl\w*|fail\w*|inaccurat\w*|"
                  r"conflat\w*|underestimat\w*|overestimat\w*|overlook\w*|miss(?:es|ed)?|"
                  r"limitation[s]?|noisy|higher (?:error|noise)|lower (?:accuracy|precision)|"
-                 r"less (?:informative|accurate|effective|coherent)|outperformed|surpassed|beaten")
+                 r"less (?:informative|accurate|effective|coherent)|outperformed|surpassed|beaten|"
+                 r"excessively (?:focus\w* on|rel(?:y|ies|ied|ying) on|emphasi[sz]\w*)|overemphasi[sz]\w*|"
+                 r"costly|time-intensive|includ\w* low[- ]relevance|dilut\w* (?:the )?focus")
 MENTION = words(r"cit(?:e[ds]?|ing)|mention\w*|discuss\w*|introduc\w*|address\w*|propos\w*|"
                 r"describ\w*|review\w*|stud(?:y|ies|ied)")
 NEGATE = words(r"never|without|not|(?:did|do|does|was|were|is|are|have|has|had)n[’']t|"
@@ -71,11 +76,23 @@ EXPERIMENT = words(r"(?:(?:another|other|separate|different|second|first|next|un
 COLLECTIVE = words(r"throughout this (?:study|experiment|trial)|(?:every|each|all) (?:models?|methods?|systems?|measurements?|experiments?|trials?)|"
                    r"(?:models|methods|systems) (?:\([^)]*\) )?(?:which|that)|(?:across|among) (?:all|the) models")
 TRIAL_ID = words(r"(?:experiment|trial|study|task)\s+(?:\d+|[A-Z])")
+GROUPED_CITATION = re.compile(
+    r"\[\s*\d+(?:\s*[,;–-]\s*\d+)+\s*\]|\([^();]+;\s*[^()]+\)"
+)
+CITATION_YEAR = re.compile(r"\b(?:18|19|20)\d{2}[a-z]?\s*$", re.I)
+
+
+def _citation_groups(text):
+    return [match for match in GROUPED_CITATION.finditer(text)
+            if match[0].startswith("[")
+            or all(CITATION_YEAR.search(entry) for entry in match[0][1:-1].split(";"))]
 
 
 def names_for(frag, aliases):
-    marker = frag["citation_marker"].strip()
-    names = {marker, *aliases}
+    marker = " ".join(frag["citation_marker"].split())
+    names = {" ".join(alias.split()) for alias in aliases}
+    if not _citation_groups(marker):
+        names.add(marker)
     annotated = re.fullmatch(r"([^()]+?)\s+(\([^()]+\))", marker)
     if annotated:
         names.update(annotated.groups())
@@ -84,7 +101,7 @@ def names_for(frag, aliases):
             names.add(name.split(":", 1)[0])
     forms = [re.escape(name.strip()).replace(r"\-", r"[-‐‑ ]?").replace(r"\ ", r"\s+")
              for name in sorted(names, key=len, reverse=True) if name.strip()]
-    return re.compile(r"(?<!\w)(?:" + "|".join(forms) + r")(?!\w)", re.I)
+    return re.compile(r"(?<!\w)(?:" + "|".join(forms) + r")(?!\w)" if forms else r"(?!)", re.I)
 
 
 @dataclass(frozen=True)
@@ -95,8 +112,10 @@ class Clause:
     sentence_end: int
 
 
-def _ranges(text, begin, end, separator):
+def _ranges(text, begin, end, separator, grouped=()):
     for separator_match in separator.finditer(text, begin, end):
+        if any(group.start() <= separator_match.start() < group.end() for group in grouped):
+            continue
         if begin < separator_match.start():
             yield begin, separator_match.start()
         begin = separator_match.end()
@@ -106,20 +125,21 @@ def _ranges(text, begin, end, separator):
 
 def _clauses(text):
     rows = []
-    for start, end in _ranges(text, 0, len(text), SENTENCES):
+    grouped = _citation_groups(text)
+    for start, end in _ranges(text, 0, len(text), SENTENCES, grouped):
         # Fronted concessions end before the main clause's subject.
         concession = re.match(r"\s*(?:while|although|whereas|though)\b[^,;]*,\s*", text[start:end], re.I)
         segments = [(start, end)] if not concession else [(start, start+concession.end()),
                                                           (start+concession.end(), end)]
         for a, b in segments:
-            for left, right in _ranges(text, a, b, CLAUSES):
+            for left, right in _ranges(text, a, b, CLAUSES, grouped):
                 if text[left:right].strip():
                     rows.append(Clause(left, right, start, end))
     return rows
 
 
 def _unique_antecedent(text, names):
-    if not names.search(text):
+    if not names.search(text) or _citation_groups(text):
         return False
     # A corpus following "on" is not another method. Explicit competitors,
     # comparable noun phrases and other named systems preclude pronoun resolution.
@@ -135,6 +155,9 @@ def _subject_frame(prefix, target, antecedent):
     hits = list(target.finditer(prefix))
     if hits:
         bridge = prefix[hits[-1].end():]
+        citation = re.match(r"\s*\(([^();]+)\)", bridge)
+        if citation and CITATION_YEAR.search(citation[1]):
+            bridge = bridge[citation.end():]
     else:
         subject = PRONOUN.match(prefix)
         if not subject or not _unique_antecedent(antecedent, target):
@@ -222,15 +245,45 @@ EXCLUDED_TARGET = re.compile(
 def _label_in_clause(frag, row, span, label, names, prior):
     text = frag["context"]
     local = text[row.begin:row.end]
+    if "|" in local:
+        return None
     a = max(span.start-row.begin, 0)
     b = min(span.end-row.begin, len(local))
     same_sentence = prior is not None and prior.sentence == row.sentence
     antecedent = text[prior.sentence:prior.end] if prior else ""
     inherited = same_sentence and _unique_antecedent(antecedent, names)
+    groups = _citation_groups(local)
+    if label == "background_mention" and MENTION.search(local):
+        marker = " ".join(frag["citation_marker"].split()).strip("()").casefold()
+        for group in groups:
+            if not a <= group.start() < group.end() <= b:
+                continue
+            if group[0].startswith("["):
+                if re.sub(r"\s+", "", marker) == re.sub(r"\s+", "", group[0]):
+                    return label, DESCRIPTIONS[label]
+                continue
+            citation = " ".join(group[0][1:-1].split()).casefold()
+            entries = [entry.strip() for entry in citation.split(";")]
+            if marker in entries or marker == citation or any(names.fullmatch(entry) for entry in entries):
+                return label, DESCRIPTIONS[label]
+    if groups:
+        return None
     selected = local[a:b]
     targets = [m for m in names.finditer(local) if not EXCLUDED_TARGET.search(local[:m.start()])]
     selected_target = any(a <= m.start() and m.end() <= b for m in targets)
     local_target = bool(targets)
+    comparison = TEAM_COMPARISON.search(local)
+    if comparison and label == "baseline_comparison":
+        qualifier = COMPARISON_QUALIFIER.search(local, comparison.end())
+        participants_end = qualifier.start() if qualifier else len(local)
+        if any(comparison.end() <= target.start() < participants_end
+               and (a <= comparison.start() < b or a <= target.start() < b) for target in targets):
+            return label, DESCRIPTIONS[label]
+    comparable = COMPARABLE_TARGET.search(local)
+    if comparable and label == "baseline_comparison" and any(
+            not local[comparable.end():target.start()].strip() and comparable.end() <= target.start()
+            and (a <= comparable.start() < b or a <= target.start() < b) for target in targets):
+        return label, DESCRIPTIONS[label]
     base = BASELINE.search(local)
     if base and local_target and (BASELINE.search(selected) or ACTION.search(selected)
                                  or label == "baseline_comparison" and selected_target):
@@ -300,7 +353,7 @@ def classify(frag, span, label, aliases=()):
         if value is not None:
             found.add(value)
     if len(found) != 1 or len(hit_sentences) != 1:
-        raise ValueError("Quoted predicate cannot be uniquely attributed to the target")
+        raise EvidenceRejected("Quoted predicate cannot be uniquely attributed to the target")
     return found.pop()
 
 

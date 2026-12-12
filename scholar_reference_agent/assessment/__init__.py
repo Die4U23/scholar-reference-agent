@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from ..config import has_text
-from .contexts import (ContextSource, QuoteSpan, envelope, normalize_fragment, normalize_locator,
+from .contexts import (ContextSource, EvidenceRejected, QuoteSpan, envelope, normalize_fragment, normalize_locator,
                        normalize_record, original_quote, pair, validate_document)
 from .authors import AuthorVerifier, author_checks, candidate_signatures
 from .offline import settings as experimental_settings
@@ -47,7 +47,7 @@ class Finding:
     conditions: tuple[Anchor, ...]
 
 
-def read_anchor(raw: dict, by_id: dict) -> Anchor:
+def _anchor_parent(raw: dict, by_id: dict, *, optional_quote: bool = False) -> dict | None:
     if not isinstance(raw, dict) or not has_text(raw.get("fragment_id")):
         raise ValueError("Missing anchor fragment_id")
     parent = by_id.get(raw["fragment_id"])
@@ -55,7 +55,23 @@ def read_anchor(raw: dict, by_id: dict) -> Anchor:
         raise ValueError("Claim references an unread fragment")
     if normalize_locator(raw.get("locator")) != parent["locator"]:
         raise ValueError("Claim locator differs from the read fragment")
-    return Anchor(parent["fragment_id"], original_quote(raw.get("quote"), parent["context"]))
+    quote = raw.get("quote")
+    if has_text(quote):
+        return parent
+    if optional_quote and (quote is None or isinstance(quote, str)):
+        if any(not isinstance(value, str) for name, value in raw.items()
+               if name not in {"fragment_id", "locator", "quote"}):
+            raise ValueError("Invalid field on a condition without a quote")
+        return None
+    raise ValueError("Missing or invalid quote")
+
+
+def _grounded_anchor(raw, parent):
+    return Anchor(parent["fragment_id"], original_quote(raw["quote"], parent["context"]))
+
+
+def read_anchor(raw: dict, by_id: dict) -> Anchor:
+    return _grounded_anchor(raw, _anchor_parent(raw, by_id))
 
 
 ENDORSEMENT = re.compile(
@@ -125,6 +141,20 @@ def grounded_detail(text, anchors):
     return True
 
 
+def _check_finding_fields(raw):
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise ValueError(f"finding: {type(raw).__name__}")
+    for field, value in raw.items():
+        if field not in {"object", "metric", "direction", "conditions"}:
+            raise ValueError("Invalid structured finding fields")
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"finding.{field}: {type(value).__name__}")
+    if not all(has_text(raw.get(k)) for k in ("object", "metric", "direction")):
+        raise ValueError("Structured finding needs object, metric and direction")
+
+
 def checked_description(raw, fallback, original_label, label, anchor, conditions, parent, aliases):
     """Render only a team-scoped description accompanying an accepted evidence predicate.
 
@@ -135,10 +165,6 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
         return fallback
     structured = isinstance(raw, dict)
     if structured:
-        if set(raw) - {"object", "metric", "direction", "conditions"}:
-            raise ValueError("Invalid structured finding fields")
-        if not all(has_text(raw.get(k)) for k in ("object", "metric", "direction")):
-            raise ValueError("Structured finding needs object, metric and direction")
         subject = raw["object"]
         marker = parent["citation_marker"]
         names = [marker, marker.partition("(")[0], *aliases]
@@ -157,10 +183,8 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
         text = f"{subject} 的{raw['metric']}{raw['direction']}"
         if stated:
             text += f"（{stated}）"
-    elif has_text(raw):
-        text = raw
     else:
-        raise ValueError("Missing finding")
+        text = raw
     if ENDORSEMENT.search(text) or not re.search(r"[\u3400-\u9fff]", text):
         return fallback
     evidence = " ".join([anchor.quote, parent["citation_marker"], *(a.quote for a in conditions)])
@@ -174,12 +198,12 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
     if set(NUMBERS.findall(text)) - set(NUMBERS.findall(evidence)):
         if structured:
             return fallback
-        raise ValueError("Numeric finding is unsupported by the cited anchors")
+        raise EvidenceRejected("Numeric finding is unsupported by the cited anchors")
     for chinese, english in MEASUREMENT_DIRECTIONS:
         if re.search(chinese, text) and not re.search(r"\b(?:" + english + r")\b", anchor.quote, re.I):
             if structured:
                 return fallback
-            raise ValueError("Measurement direction conflicts with the cited predicate")
+            raise EvidenceRejected("Measurement direction conflicts with the cited predicate")
     return text
 
 
@@ -190,6 +214,8 @@ def applicable_conditions(anchor, proposed, candidates, by_id, fragments, label,
     parent = by_id[anchor.parent]
     result = []
     for condition in (*proposed, *candidates):
+        if condition == anchor:
+            continue
         if any(existing.parent == condition.parent
                and existing.span.start <= condition.span.start <= condition.span.end <= existing.span.end
                for existing in result):
@@ -217,11 +243,11 @@ def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Fin
     result = []
     recovered = []
     settings = None
+    first_rejection = None
     if not isinstance(claims, list):
         raise ValueError("Expected a claims array")
     for proposal in claims:
-        anchor = read_anchor(proposal, by_id)
-        parent = by_id[anchor.parent]
+        parent = _anchor_parent(proposal, by_id)
         label = proposal.get("label")
         if not isinstance(label, str):
             raise ValueError(f"Invalid label type: {type(label).__name__}")
@@ -230,20 +256,37 @@ def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Fin
         if label not in LABELS:
             raise ValueError(f"Unknown citation label: {label}")
         original_label = label
-        label, fallback = classify(parent, anchor.span, label, aliases)
         if not isinstance(proposal.get("conditions"), list):
             raise ValueError("Missing claim conditions")
-        offered = [read_anchor(raw, by_id) for raw in proposal["conditions"]]
-        opposite = EVALUATION_CONTRAST.get(label)
-        if opposite and settings is None:
-            settings = [Anchor(f["fragment_id"], span) for f, span in experimental_settings(fragments)]
-        conditions = applicable_conditions(anchor, offered, settings if opposite else (),
-                                           by_id, fragments, label, aliases)
-        # Model-generated condition text can conflate valid settings with a rejected anchor.
+        inputs = []
+        for raw in proposal["conditions"]:
+            source = _anchor_parent(raw, by_id, optional_quote=True)
+            if source is not None:
+                inputs.append((raw, source))
         narrative = proposal.get("finding")
-        all_offered_apply = all(condition in conditions for condition in offered)
-        text = (checked_description(narrative, fallback, original_label, label, anchor, conditions, parent, aliases)
-                if all_offered_apply else fallback)
+        _check_finding_fields(narrative)
+        if narrative is None:
+            narrative = proposal.get("description", LABELS[label])
+            if not has_text(narrative):
+                raise ValueError(f"description: {type(narrative).__name__}")
+        try:
+            anchor = _grounded_anchor(proposal, parent)
+            label, fallback = classify(parent, anchor.span, label, aliases)
+            offered = [_grounded_anchor(raw, source) for raw, source in inputs]
+            opposite = EVALUATION_CONTRAST.get(label)
+            if opposite and settings is None:
+                settings = [Anchor(f["fragment_id"], span) for f, span in experimental_settings(fragments)]
+            conditions = applicable_conditions(anchor, offered, settings if opposite else (),
+                                               by_id, fragments, label, aliases)
+            # Model-generated condition text can conflate valid settings with a rejected anchor.
+            all_offered_apply = (len(inputs) == len(proposal["conditions"])
+                                 and all(condition == anchor or condition in conditions for condition in offered))
+            text = (checked_description(narrative, fallback, original_label, label, anchor, conditions, parent, aliases)
+                    if all_offered_apply else fallback)
+        except EvidenceRejected as exc:
+            if first_rejection is None:
+                first_rejection = str(exc)
+            continue
         finding = Finding(anchor, label, text, conditions)
         if finding not in result:
             result.append(finding)
@@ -259,6 +302,8 @@ def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Fin
         if not any(f.label == finding.label and f.anchor.parent == finding.anchor.parent
                    and f.anchor.span.start <= predicate_start < f.anchor.span.end for f in result):
             result.append(finding)
+    if not result and first_rejection is not None:
+        raise ValueError(first_rejection)
     return result
 
 

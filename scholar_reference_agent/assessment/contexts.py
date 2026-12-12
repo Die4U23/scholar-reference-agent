@@ -78,28 +78,47 @@ class QuoteSpan(NamedTuple):
     exact_text: str
 
 
-def original_quote(quote: str, context: str) -> QuoteSpan:
-    """Resolve a substantive short quote to one original span inside a single paragraph."""
-    if not has_text(quote) or PARAGRAPH_BREAK.search(quote):
-        raise ValueError("Missing quote or quote crosses a paragraph")
-    words = re.findall(r"[^\W_]+", quote)
-    if not any(any(ch.isalpha() for ch in w) and w.casefold() not in FUNCTION_WORDS for w in words):
-        raise ValueError("Quote has no substantive token")
-    quote = quote.strip()
-    pattern = r"\s+".join(re.escape(token) for token in quote.split())
+class EvidenceRejected(ValueError):
+    """A structurally valid proposal failed to establish evidence."""
+
+
+def _quote_spans(quote, context):
+    def token_pattern(token):
+        # Only insert optional breaks between letters. A quoted hyphen stays mandatory.
+        parts = []
+        for i, char in enumerate(token):
+            if i and token[i - 1].isalpha() and char.isalpha():
+                parts.append(r"(?:[-‐][^\S\n]*(?:\n[^\S\n]*)?)?")
+            parts.append(re.escape(char))
+        return "".join(parts)
+
+    pattern = r"\s+".join(map(token_pattern, quote.split()))
     if quote[0].isalnum():
         pattern = r"(?<!\w)" + pattern
     if quote[-1].isalnum():
         pattern += r"(?!\w)"
     # The lookahead counts overlapping occurrences, e.g. "data data" in "data data data".
-    spans = (QuoteSpan(match.start(1), match.end(1), match[1])
-             for match in re.finditer("(?=(" + pattern + "))", context)
-             if not PARAGRAPH_BREAK.search(match[1]))
+    return (QuoteSpan(match.start(1), match.end(1), match[1])
+            for match in re.finditer("(?=(" + pattern + "))", context)
+            if not PARAGRAPH_BREAK.search(match[1]))
+
+
+def original_quote(quote: str, context: str) -> QuoteSpan:
+    """Resolve a substantive short quote to one original span inside a single paragraph."""
+    if not has_text(quote):
+        raise ValueError("Missing or invalid quote")
+    if PARAGRAPH_BREAK.search(quote):
+        raise EvidenceRejected("Quote crosses a paragraph")
+    words = re.findall(r"[^\W_]+", quote)
+    if not any(any(ch.isalpha() for ch in w) and w.casefold() not in FUNCTION_WORDS for w in words):
+        raise EvidenceRejected("Quote has no substantive token")
+    quote = quote.strip()
+    spans = _quote_spans(quote, context)
     first = next(spans, None)
     if first is None:
-        raise ValueError("Claim quote not found inside one read paragraph")
+        raise EvidenceRejected("Claim quote not found inside one read paragraph")
     if next(spans, None) is not None:
-        raise ValueError("Ambiguous quote; select a longer unique original quote")
+        raise EvidenceRejected("Ambiguous quote; select a longer unique original quote")
     return first
 
 
@@ -110,6 +129,7 @@ def normalize_fragment(raw: dict, versions: Collection[str]) -> dict:
     if frag["version_id"] not in versions:
         raise ValueError("Unknown fragment version")
     frag["quote"] = original_quote(frag["quote"], frag["context"]).exact_text
+    frag["citation_marker"] = " ".join(frag["citation_marker"].split())
     frag["locator"] = normalize_locator(raw.get("locator"))
     return frag
 

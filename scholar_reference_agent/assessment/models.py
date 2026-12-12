@@ -28,10 +28,17 @@ class Model(Protocol):
 
 
 def claim(fragment: dict, label: str, quote: str | None = None,
-          finding: str | dict | None = None) -> dict:
+          finding: dict | None = None) -> dict:
     return {"fragment_id": fragment["fragment_id"], "locator": fragment["locator"],
             "quote": fragment["quote"] if quote is None else quote,
-            "label": label, "finding": finding or LABELS[label], "conditions": []}
+            "label": label, "finding": finding, "conditions": []}
+
+
+def archived_claim(raw: dict) -> dict:
+    """Migrate free-text findings only when replaying pre-structured model responses."""
+    if isinstance(raw.get("finding"), str):
+        return dict(raw, finding=None, description=raw["finding"])
+    return raw
 
 
 class OfflineModel:
@@ -99,15 +106,23 @@ class OpenAICompatibleModel:
             "Return a JSON object with claims (array), expand_section (null or one supplied "
             "section title), and reason (string, nonempty for expansion). For EACH distinct "
             "finding select a short verbatim substring of the supplied context as quote. "
-            "One paragraph may support several claims. Copy its fragment_id and locator. "
-            "Add label, finding and conditions (array of anchors, each with fragment_id, "
-            "locator and verbatim quote). Each claim quote must cover the governing clause "
-            "or complete predicate. For a baseline list, quote the whole governing clause "
+            "One paragraph may support several claims. Copy its fragment_id and its locator "
+            "JSON object exactly for every claim and condition, including null fields. Example: "
+            '{"page": 2, "section": null, "paragraph": null}. Never use a string like "p.2". '
+            "Add label, finding and conditions. Use conditions: [] when there is no explicit "
+            "experimental setting in the source. Each condition must contain the exact keys "
+            "fragment_id, locator (the full JSON object), and quote (nonempty verbatim text). "
+            "Do not omit quote, use another key for it, or set it to null or blank. "
+            "Quote independent experimental settings in conditions. Do not repeat the full claim quote. "
+            "Copy each quote directly from the input, preserving "
+            "PDF hyphenation such as signifi-cant. Do not propose bare numerical snippets or "
+            "table rows as baseline_comparison or evaluation claims. Each claim quote must cover "
+            "the governing clause or complete predicate. For a baseline list, quote the whole governing clause "
             "verbatim, for example 'The methods compared as baselines were MethodX and MethodY' "
             "when that sentence occurs in the input. Include its verb and the target. "
-            "For finding, give either a concise Chinese "
-            "description or an object with object (exact target name), metric and direction "
-            "(Chinese), and optional conditions (Chinese). Translate only what these source "
+            "For finding, use null or a JSON object with object (exact target name), metric and direction "
+            "(Chinese), and optional conditions (a Chinese string; the claim-level conditions "
+            "field is the anchor array). Translate only what these source "
             "anchors support. Preserve the measured object, metric, magnitude, unit, direction, "
             "and limits. Omit unsupported details. Credit observations to the citing team. "
             "Include experimental settings when the anchor establishes that the "
@@ -132,6 +147,8 @@ class OpenAICompatibleModel:
               "whole 'We could extend our dataset with questions from ...' clause including "
               "the target citation when present. Use background_mention instead of empty claims, "
               "extension, or resource_reuse for such future plans. "
+              "For a group of parallel citations, quote the clause and complete citation group "
+              "as background_mention; do not assign a shared or ambiguous assessment to one work. "
               "Give no claim for uncertain or ambiguously attributed evidence. Identify the "
               "target work in the local claim. Never infer an individual author's endorsement."
         )
@@ -172,8 +189,7 @@ class OpenAICompatibleModel:
                 or not isinstance(proposal["expand_section"], (str, type(None)))
                 or not isinstance(proposal.get("reason"), str)
                 or not all(isinstance(c, dict) and isinstance(c.get("conditions"), list)
-                           and (isinstance(c.get("finding"), dict)
-                                or isinstance(c.get("finding"), str) and c["finding"].strip())
+                           and "description" not in c
                            and {"fragment_id", "quote", "locator", "label"} <= c.keys()
                            for c in proposal["claims"])):
             raise ValueError("Missing or invalid assessment proposal fields")

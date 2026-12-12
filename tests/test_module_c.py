@@ -231,7 +231,8 @@ class AssessmentTests(unittest.TestCase):
         malicious = Mock()
         malicious.propose.return_value = {
             "claims": [claim(frag, "resource_reuse", done),
-                       claim(frag, "extension", "extend the benchmark", "已完成扩展")],
+                       claim(frag, "extension", "extend the benchmark",
+                             {"object": "AntiLeak-Bench", "metric": "扩展", "direction": "已完成扩展"})],
             "expand_section": None, "reason": ""}
         for model in (OfflineModel(), malicious):
             with self.subTest(model=type(model).__name__):
@@ -289,7 +290,8 @@ class AssessmentTests(unittest.TestCase):
             else:
                 # Supply explicit experimental anchors as required by the public model prompt.
                 findings = [claim(frags[0], "baseline_comparison", frags[0]["context"]),
-                            claim(frags[1], "explicit_praise", "contained less noise", "噪声较少"),
+                            claim(frags[1], "explicit_praise", "contained less noise",
+                                  {"object": "FASTopic", "metric": "噪声", "direction": "较少"}),
                             claim(frags[1], "criticism", "occasionally conflated two conceptually distinct topics")]
                 for finding in findings[1:]:
                     finding["conditions"] = [dict(fragment_id=frags[1]["fragment_id"],
@@ -362,7 +364,9 @@ class AssessmentTests(unittest.TestCase):
         setting = {"fragment_id": comparison["fragment_id"], "locator": comparison["locator"],
                    "quote": "we will focus on the models (among those evaluated above) which "
                             "extract 20 topics from the 20 Newsgroups dataset"}
-        wrongly_qualified = dict(first, conditions=[setting], finding="将20个主题用于所有基线比较")
+        wrongly_qualified = dict(first, conditions=[setting],
+                                 finding={"object": "FASTopic", "metric": "主题数", "direction": "20",
+                                          "conditions": "将20个主题用于所有基线比较"})
         combined = claim(comparison, "explicit_praise",
                          "FASTopic’s topics were even more informative, and contained less noise, "
                          "but occasionally conflated two conceptually distinct topics into one.")
@@ -379,7 +383,7 @@ class AssessmentTests(unittest.TestCase):
                          ("included", ["baseline_comparison", "explicit_praise", "criticism"]))
         for phrase in ("20 Newsgroups", "20 topics", "qualitatively", "occasionally conflated"):
             self.assertIn(phrase, s3["assessment"])
-        self.assertNotIn(wrongly_qualified["finding"], s3["assessment"])
+        self.assertNotIn(wrongly_qualified["finding"]["conditions"], s3["assessment"])
         self.assertEqual(mrag["decision"], "filtered")
         expand = result.events["items"][1]
         self.assertEqual((expand["action"], expand["outcome"]), ("expand_context", "ok"))
