@@ -30,6 +30,20 @@ ACTION = words(r"use[ds]?|using|reus(?:e[ds]?|ing)|adopt(?:s|ed|ing)?|appl(?:y|i
 EXTEND = words(r"extend\w*|expand\w*|builds? on|built on")
 REUSE = words(r"(?:re)?use[ds]?|(?:re)?using|train(?:ed)? on|evaluat(?:e[ds]?|ing) on")
 ADVANTAGE = words(r"outperform(?:s|ed)?|surpass(?:es|ed)?|beat(?:s|en)?")
+MODEL_NOUN = r"(?:mod-?els?|methods?|approaches|approach|systems?|baselines?|frameworks?)"
+NOUN_MODIFIER = rf"(?!(?:that|which|who|where|{MODEL_NOUN})\b)[\w-]+"
+MODEL_PHRASE = rf"(?:{NOUN_MODIFIER} ){{0,3}}{MODEL_NOUN}"
+RATING = words(r"state[- ]of[- ]the[- ]art|SOTA|cutting[- ]edge|"
+               rf"(?:optimal|strong) {MODEL_PHRASE}|"
+               rf"good(?: {NOUN_MODIFIER}){{0,3}} results?|excels? in|covers? diverse")
+COMBINATION = re.compile(r"\+|\bcombin(?:e[ds]?|ing)\b", re.I)
+COMBINATION_DESCRIPTION = "在实验中组合使用了目标方法"
+PROSE = words(r"is|are|was|were|has|have|had|can|does|do|did|requires?|uses?|relies|"
+              r"leverages?|generates?|provides?|utilizes?|employs?|avoids?|defines?|"
+              r"emerged|includes?|addresses|offers?|presents?|builds?|applies|introduced|"
+              r"follows?|enables?|performs?|adopts?|focuses|forms?|describes?|proposed|"
+              r"appears?|represents?|maps?|learns?|combines?|encodes?|consists?|evaluated|"
+              r"predicts?|trains?|contains?|computes?|processes?|developed|operates?|belongs?")
 POSITIVE = words(r"excellent|outstanding|superior|effective|informative|accurat(?:e|ely)|"
                  r"(?:more|highly) (?:coherent|precise|robust)|stable|robust|reliable|"
                  r"strong(?:er)?|cleanest|better|(?:high|higher|greater|improved) (?:accuracy|precision|quality)|"
@@ -46,7 +60,7 @@ MENTION = words(r"cit(?:e[ds]?|ing)|mention\w*|discuss\w*|introduc\w*|address\w*
 NEGATE = words(r"never|without|not|(?:did|do|does|was|were|is|are|have|has|had)n[’']t|"
                r"(?:declin\w*|refus\w*) to|(?:decid\w*|opt\w*) against|refrain\w* from|no use of")
 FUTURE = words(r"could|may|might|would|will|shall|potentially|(?:next|upcoming) (?:release|version|year)|"
-               r"(?:aim|intend|plan|hope|propose)\w* to|(?:expected|slated|scheduled|intended) to|"
+               r"(?:aim|intend|plan|hope|propose)\w* to|(?:expected|slated|scheduled|designed) to|"
                r"yet to|future (?:work|research)")
 CONSIDERING = re.compile(r"\bconsider(?:s|ed|ing)?\s+(?:[\w-]+ly\s+)*$", re.I)
 REPORTED = words(r"disput\w*|challeng\w*|refut\w*|question\w*|doubt\w*|reject\w*|"
@@ -59,16 +73,20 @@ THIRD_PARTY_REPORT = re.compile(
 PRIOR_REPORT = re.compile(rf"{THIRD_PARTY.pattern}\s+(?:(?:has|have|had)\s+)?{REPORT_VERB}\b", re.I)
 PASSIVE_AUX = re.compile(r"\b(?:was|were|is|are|been|be|being)\s+(?:(?:[\w-]+ly|well|and|or)\s+)*$", re.I)
 CITING_ACTOR = words(r"we|i|our|this (?:work|study|paper|experiment|approach|system)")
+COMPETITOR_JOIN = r"(?:and|or|with|versus|vs\.?)"
 COMPETING_METHOD = words(r"(?:a|an|another|other|prior|previous|existing|competing|alternative) "
-                         r"(?:[\w-]+ ){0,2}(?:baselines?|comparators?|methods?|approaches?|models?|systems?)")
-SENTENCES = re.compile(r"(?<!et al)(?<!e\.g)(?<!i\.e)(?<!Fig)[.!?](?=\s|$)|\n\s*\n|•|"
+                         r"(?:[\w-]+ ){0,2}(?:baselines?|comparators?|methods?|approaches?|models?|systems?)|"
+                         rf"{COMPETITOR_JOIN}\s+(?:[\w-]+\s+){{0,3}}"
+                         rf"(?:alternatives?|versions?|variants?|comparators?|{MODEL_NOUN})")
+SENTENCES = re.compile(r"(?<!et al)(?<!e\.g)(?<!i\.e)(?<!Fig)(?<!\bvs)[.!?](?=\s|$)|\n\s*\n|•|"
                        r"(?<=\))\s+(?=The |We |[A-Z][\w-]+[’']s )")
 CLAUSES = re.compile(r"\s*;\s*|,\s+(?:which|whose|who)\s+|,?\s+(?:but|whereas|while|so(?: that)?|although|however)\s+|"
                      r",?\s+and\s+(?=(?:we|they|our|future|in future|will|could|may|might|would|"
                      r"aim|plan|intend|did not|do not|(?:re)?use[ds]?|adopt(?:s|ed)?|extend(?:ed|s)?|"
                      r"compar(?:e|ed|es)|cit(?:e|ed|es)|mention(?:ed|s)?)\b)|"
-                     r",?\s+and\s+(?=(?:[\w-]+\s+){1,4}(?:is|are|was|were|has|have|had|"
-                     r"achieved|failed|performed|produced|reduced|yielded)\b)", re.I)
+                     r"(?P<subject_join>,?\s+and\s+)(?=(?:[\w-]+\s+){1,4}(?:is|are|was|were|has|have|had|"
+                     r"achieved|fails?|failed|performed|produced|reduced|yielded)\b)", re.I)
+LIST_INTRO = re.compile(r"\b(?:such as|including|like)\b\s*|:\s*", re.I)
 PRONOUN = re.compile(r"^\s*(?:it|this (?:method|approach|model)|the model)\b", re.I)
 EXPERIMENT = words(r"(?:(?:another|other|separate|different|second|first|next|unrelated) "
                    r"(?:experiment|evaluation|analysis|trial|task|study)|"
@@ -85,7 +103,8 @@ CITATION_YEAR = re.compile(r"\b(?:18|19|20)\d{2}[a-z]?\s*$", re.I)
 def _citation_groups(text):
     return [match for match in GROUPED_CITATION.finditer(text)
             if match[0].startswith("[")
-            or all(CITATION_YEAR.search(entry) for entry in match[0][1:-1].split(";"))]
+            or all(CITATION_YEAR.search(entry) or re.fullmatch(r"\s*[A-Z]\s*", entry)
+                   for entry in match[0][1:-1].split(";"))]
 
 
 def names_for(frag, aliases):
@@ -93,6 +112,12 @@ def names_for(frag, aliases):
     names = {" ".join(alias.split()) for alias in aliases}
     if not _citation_groups(marker):
         names.add(marker)
+        # A citation marker can be just a year reference. Recover the named
+        # method from a "Year. Name: subtitle" bibliography entry.
+        if marker.startswith(("(", "[")):
+            title = re.search(r"\b(?:19|20)\d{2}[a-z]?\.\s+([A-Z][\w-]{3,}):", frag.get("matched_reference", ""))
+            if title:
+                names.add(title[1])
     annotated = re.fullmatch(r"([^()]+?)\s+(\([^()]+\))", marker)
     if annotated:
         names.update(annotated.groups())
@@ -101,7 +126,7 @@ def names_for(frag, aliases):
             names.add(name.split(":", 1)[0])
     forms = [re.escape(name.strip()).replace(r"\-", r"[-‐‑ ]?").replace(r"\ ", r"\s+")
              for name in sorted(names, key=len, reverse=True) if name.strip()]
-    return re.compile(r"(?<!\w)(?:" + "|".join(forms) + r")(?!\w)" if forms else r"(?!)", re.I)
+    return re.compile(r"(?:(?<!\w)|(?=\[))(?:" + "|".join(forms) + r")(?!\w)" if forms else r"(?!)", re.I)
 
 
 @dataclass(frozen=True)
@@ -116,6 +141,12 @@ def _ranges(text, begin, end, separator, grouped=()):
     for separator_match in separator.finditer(text, begin, end):
         if any(group.start() <= separator_match.start() < group.end() for group in grouped):
             continue
+        if separator_match.lastgroup == "subject_join":
+            # A list of names before "and" has no predicate of its own.
+            left = text[begin:separator_match.end()]
+            left = re.sub(r"^\s*(?:in|on|for|during|under)\s+[^,;]+,\s*", "", left, flags=re.I)
+            if _named_list(LIST_INTRO.split(left)[-1]):
+                continue
         if begin < separator_match.start():
             yield begin, separator_match.start()
         begin = separator_match.end()
@@ -144,6 +175,8 @@ def _unique_antecedent(text, names):
     # A corpus following "on" is not another method. Explicit competitors,
     # comparable noun phrases and other named systems preclude pronoun resolution.
     remainder = names.sub("", text)
+    if "+" in remainder or re.search(r"\bcombin(?:ed?|ing)\b", remainder, re.I):
+        return False
     remainder = re.sub(r"\bon\s+(?:the\s+)?(?:[A-Z][\w-]*\s*)+(?:dataset|corpus|benchmark)?", "", remainder)
     return not COMPETING_METHOD.search(remainder) and not re.search(
         r"\b(?:with|against|versus|alongside)\s+\w|"
@@ -154,6 +187,9 @@ def _subject_frame(prefix, target, antecedent):
     """Text between target subject and cue; None means the cue modifies a different entity."""
     hits = list(target.finditer(prefix))
     if hits:
+        before = prefix[:hits[-1].start()]
+        if _excluded(prefix, hits[-1]) or re.search(r"\bcombin(?:ed?|ing)\s+$", before, re.I):
+            return None
         bridge = prefix[hits[-1].end():]
         citation = re.match(r"\s*\(([^();]+)\)", bridge)
         if citation and CITATION_YEAR.search(citation[1]):
@@ -163,7 +199,8 @@ def _subject_frame(prefix, target, antecedent):
         if not subject or not _unique_antecedent(antecedent, target):
             return None
         bridge = prefix[subject.end():]
-    if re.search(r"[,;•()]|\b(?:who|whose|which|rather than|than|unlike|instead|versus|compared|"
+    bridge = re.sub(rf"^\s*,\s*(?:an?|the) {RATING.pattern}\s*(?:{MODEL_NOUN})?\s*,", "", bridge, flags=re.I)
+    if re.search(r"[,;•()+]|\b(?:who|whose|which|rather than|than|unlike|instead|versus|compared|against|"
                  r"inferior|worse|by|despite|although|whereas)\b", bridge, re.I):
         return None
     if re.search(r"\b[A-Z][\w-]*", bridge) or len(bridge.split()) > 14:
@@ -184,7 +221,8 @@ def _evaluation_at(label, text, cue, names, antecedent, inherited_subject):
     # Subject elision in a coordinated predicate ("Target was precise, but
     # occasionally missed ..."). Inheritance never crosses a sentence break.
     if frame is None and inherited_subject and not names.search(prefix):
-        if re.fullmatch(r"\s*(?:(?:and|also|occasionally|sometimes|often|still|significantly|systematically|consistently)\s+)*",
+        if re.fullmatch(r"\s*(?:(?:and|also|is|was|has|had|remains|occasionally|sometimes|often|still|"
+                        r"significantly|systematically|consistently)\s+)*",
                         prefix, re.I):
             frame = ""
     passive_loss = ADVANTAGE.fullmatch(cue[0]) and PASSIVE_AUX.search(prefix)
@@ -196,6 +234,9 @@ def _evaluation_at(label, text, cue, names, antecedent, inherited_subject):
             return False
         if label == "explicit_praise":
             if NEGATIVE.search(frame):
+                return False
+            # In "Target or an improved variant", the modifier rates the rival.
+            if re.search(rf"\b{COMPETITOR_JOIN}\s+(?:an?|the)\s+$", prefix, re.I):
                 return False
             # An adjective immediately qualifying a different named system is
             # not a predicate of the earlier target.
@@ -242,18 +283,111 @@ EXCLUDED_TARGET = re.compile(
     r"\b(?:instead of|rather than|unlike|excluding|except(?: for)?|other than)\s+(?:(?:the|a|an)\s+)?$", re.I)
 
 
+def _excluded(text, target):
+    prefix = text[:target.start()]
+    if target[0].startswith(("(", "[")):
+        prefix = re.sub(r"[\w-]+\s*$", "", prefix)
+    return EXCLUDED_TARGET.search(text[:target.start()]) or EXCLUDED_TARGET.search(prefix)
+
+
+def _table(text):
+    if "|" in text or len(re.findall(r"/(?:LEFT|RIGHT)?CIRCLE", text, re.I)) >= 2:
+        return True
+    # Flattened PDF tables lose their column separators. Look for repeated
+    # score columns rather than counting years inside bibliographic citations.
+    cells = re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?%?(?![\w.])", text)
+    return (len(cells) >= 3 and len(cells) * 5 >= len(text.split()) and not _prose(text)
+            or len(re.findall(r"\b\d+\.\d+\s+\d+\.\d+\b", text)) >= 2
+            or len(re.findall(r"\b\w+\s*#\s*\d+\s*:", text)) >= 2)
+
+
+def _prose(text):
+    return bool(PROSE.search(re.sub(r"(?<=[a-z])-(?=[a-z])", "", text)))
+
+
+def _named_list(prefix):
+    """Only names, individual references and list separators may precede the target."""
+    return re.fullmatch(r"(?:[A-Z][\w-]*(?:\s*\([^();]*\d{4}[a-z]?\))?(?:,\s*(?:and\b\s*)?|\s+and\b\s*))*",
+                        prefix.strip())
+
+
+def _rated_target(local, cue, targets):
+    prefix = local[:cue.start()]
+    if NEGATE.search(prefix) or FUTURE.search(prefix) or _reported_claim(prefix, local):
+        return False
+    for target in targets:
+        if target.end() <= cue.start():
+            bridge = local[target.end():cue.start()]
+            if re.fullmatch(r"\s*(?:\([^();]*\d{4}[a-z]?\)\s*)?(?:,\s*|"
+                            r"(?:(?:is|was|remains|achieves?|achieved|obtained|yields?|produces?)\s+)?)"
+                            r"(?:(?:an?|the)\s+)?", bridge, re.I):
+                return True
+        elif cue.end() <= target.start():
+            bridge = local[cue.end():target.start()].strip()
+            if (not re.match(r"excels? in|covers? diverse", cue[0], re.I)
+                    and re.fullmatch(r"(?:of|by|\(|(?:the )?(?:model|method|approach))?", bridge, re.I)):
+                return True
+            # The rated noun must introduce the list directly. A following
+            # predicate may instead list the systems' outputs or comparators.
+            listing = LIST_INTRO.split(bridge, maxsplit=1)
+            if len(listing) != 2 or not _named_list(listing[1]):
+                continue
+            head = listing[0].rstrip(" ,")
+            if not head or re.fullmatch(MODEL_PHRASE, head, re.I):
+                return True
+            if (re.fullmatch(r"excels? in", cue[0], re.I)
+                    and re.fullmatch(rf"{NOUN_MODIFIER}(?: {NOUN_MODIFIER}){{0,3}}", head, re.I)):
+                return True
+    return False
+
+
+def _combination(local, targets, a, b):
+    if NEGATE.search(local) or FUTURE.search(local) or _reported_claim(local, local):
+        return False
+    for target in targets:
+        if not a <= target.start() < target.end() <= b:
+            continue
+        before, after = local[:target.start()], local[target.end():b]
+        if re.match(r"\s*\+\s*[A-Za-z][\w-]*", after):
+            if (re.search(r"\bwe\s+(?:also\s+)?(?:evaluat|test|train|implement|run|us|compar|benchmark)"
+                          r"\w*\s+(?:the\s+)?$", before, re.I)
+                    or re.search(r"\b(?:score|value|accuracy|performance|result|metric)\b.*\b\d", before, re.I)
+                    or re.search(r"\b(?:achieve[ds]?|scored?|obtained|yielded|was (?:tested|evaluated))\b",
+                                 after, re.I)):
+                return True
+        if (re.search(r"\bcombin(?:e[ds]?|ing)\s+$", before, re.I)
+                and re.match(r"\s+with\s+[\w-]+", after, re.I)
+                and (re.search(r"\bwe\s+(?:also\s+)?combin(?:e|ed)\s+$", before, re.I) or
+                     re.search(r"\b(?:yielded|achieved|improved|reduced|resulted)\b", after, re.I))):
+            return True
+    return False
+
+
+def combination_sentence(text, span):
+    """Keep any within-sentence tradeoff attached to the combined system."""
+    row = next(r for r in _clauses(text) if span.start < r.end and span.end > r.begin)
+    return text[row.sentence:row.sentence_end].strip()
+
+
 def _label_in_clause(frag, row, span, label, names, prior):
     text = frag["context"]
     local = text[row.begin:row.end]
-    if "|" in local:
+    if _table(text[row.sentence:row.sentence_end]):
         return None
     a = max(span.start-row.begin, 0)
     b = min(span.end-row.begin, len(local))
     same_sentence = prior is not None and prior.sentence == row.sentence
     antecedent = text[prior.sentence:prior.end] if prior else ""
     inherited = same_sentence and _unique_antecedent(antecedent, names)
+    if same_sentence and not inherited and not _citation_groups(antecedent):
+        subject = names.match(antecedent.lstrip())
+        if subject:
+            description = antecedent.lstrip()[subject.end():]
+            inherited = bool(re.fullmatch(
+                rf"\s*(?:\([^();]*\d{{4}}[a-z]?\)\s*)?(?:,|is|was|remains)\s+(?:an?|the) "
+                rf"{RATING.pattern}(?: {MODEL_NOUN})?", description, re.I))
     groups = _citation_groups(local)
-    if label == "background_mention" and MENTION.search(local):
+    if label == "background_mention" and (MENTION.search(local) or _prose(local)):
         marker = " ".join(frag["citation_marker"].split()).strip("()").casefold()
         for group in groups:
             if not a <= group.start() < group.end() <= b:
@@ -269,9 +403,15 @@ def _label_in_clause(frag, row, span, label, names, prior):
     if groups:
         return None
     selected = local[a:b]
-    targets = [m for m in names.finditer(local) if not EXCLUDED_TARGET.search(local[:m.start()])]
+    targets = [m for m in names.finditer(local) if not _excluded(local, m)]
     selected_target = any(a <= m.start() and m.end() <= b for m in targets)
     local_target = bool(targets)
+    if label in {"method_adoption", "extension"} and _combination(local, targets, a, b):
+        return label, COMBINATION_DESCRIPTION
+    if label == "explicit_praise":
+        for cue in RATING.finditer(local, a, b):
+            if _rated_target(local, cue, targets):
+                return label, DESCRIPTIONS[label]
     comparison = TEAM_COMPARISON.search(local)
     if comparison and label == "baseline_comparison":
         qualifier = COMPARISON_QUALIFIER.search(local, comparison.end())
@@ -284,14 +424,26 @@ def _label_in_clause(frag, row, span, label, names, prior):
             not local[comparable.end():target.start()].strip() and comparable.end() <= target.start()
             and (a <= comparable.start() < b or a <= target.start() < b) for target in targets):
         return label, DESCRIPTIONS[label]
+    if label == "baseline_comparison":
+        for cue in ADVANTAGE.finditer(local, a, b):
+            if (PASSIVE_AUX.search(local[:cue.start()])
+                    and _evaluation_at("criticism", local, cue, names, antecedent, inherited)):
+                return label, DESCRIPTIONS[label]
+            for target in targets:
+                if cue.end() <= target.start():
+                    bridge = local[cue.end():target.start()].strip()
+                    listing = re.fullmatch(r"(?:[\w-]+\s+){0,3}(?:models|methods|systems)\s*\((.*)", bridge)
+                    if not bridge or listing and _named_list(listing[1]):
+                        return label, DESCRIPTIONS[label]
     base = BASELINE.search(local)
-    if base and local_target and (BASELINE.search(selected) or ACTION.search(selected)
-                                 or label == "baseline_comparison" and selected_target):
+    if (base and local_target and label not in {"explicit_praise", "criticism"}
+            and (BASELINE.search(selected) or ACTION.search(selected)
+                 or label == "baseline_comparison" and selected_target)):
         return "baseline_comparison", DESCRIPTIONS["baseline_comparison"]
     if label == "baseline_comparison":
         return None
     if label == "background_mention" and local_target and (
-            MENTION.search(selected) or selected_target and MENTION.search(local)):
+            MENTION.search(selected) or selected_target and (MENTION.search(local) or _prose(selected))):
         return label, DESCRIPTIONS[label]
     if label in {"explicit_praise", "criticism"}:
         cue_pattern = POSITIVE if label == "explicit_praise" else NEGATIVE
@@ -369,8 +521,11 @@ def candidate_claims(frag, aliases=()):
         if end <= start:
             continue
         local = text[start:end]
-        for pattern, label in ((BASELINE, "baseline_comparison"), (NEGATIVE, "criticism"),
-                               (POSITIVE, "explicit_praise"), (ACTION, "method_adoption"),
+        for pattern, label in ((BASELINE, "baseline_comparison"), (ADVANTAGE, "baseline_comparison"),
+                               (TEAM_COMPARISON, "baseline_comparison"),
+                               (COMPARABLE_TARGET, "baseline_comparison"), (NEGATIVE, "criticism"),
+                               (RATING, "explicit_praise"), (POSITIVE, "explicit_praise"),
+                               (COMBINATION, "extension"), (ACTION, "method_adoption"),
                                (MENTION, "background_mention")):
             cue = pattern.search(local)
             if not cue:

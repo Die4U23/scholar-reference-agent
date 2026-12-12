@@ -10,7 +10,8 @@ from .contexts import (ContextSource, EvidenceRejected, QuoteSpan, envelope, nor
                        normalize_record, original_quote, pair, validate_document)
 from .authors import AuthorVerifier, author_checks, candidate_signatures
 from .offline import settings as experimental_settings
-from .semantics import DESCRIPTIONS, SUPPORT, candidate_claims, classify, condition_applies
+from .semantics import (COMBINATION_DESCRIPTION, DESCRIPTIONS, SUPPORT, candidate_claims,
+                        classify, combination_sentence, condition_applies)
 from .models import LABELS, Model, OpenAICompatibleModel
 
 
@@ -141,9 +142,9 @@ def grounded_detail(text, anchors):
     return True
 
 
-def _check_finding_fields(raw):
+def _normalize_finding(raw):
     if raw is None:
-        return
+        return None
     if not isinstance(raw, dict):
         raise ValueError(f"finding: {type(raw).__name__}")
     for field, value in raw.items():
@@ -151,8 +152,12 @@ def _check_finding_fields(raw):
             raise ValueError("Invalid structured finding fields")
         if value is not None and not isinstance(value, str):
             raise ValueError(f"finding.{field}: {type(value).__name__}")
+    # A qualitative placeholder has no measurement. Validate every field first.
+    if not has_text(raw.get("metric")) and not has_text(raw.get("direction")):
+        return None
     if not all(has_text(raw.get(k)) for k in ("object", "metric", "direction")):
         raise ValueError("Structured finding needs object, metric and direction")
+    return raw
 
 
 def checked_description(raw, fallback, original_label, label, anchor, conditions, parent, aliases):
@@ -161,7 +166,7 @@ def checked_description(raw, fallback, original_label, label, anchor, conditions
     Conditions have their own source anchors. A model label corrected by the predicate
     check cannot reuse the old narrative. Numeric claims must occur in the evidence.
     """
-    if label != original_label:
+    if label != original_label or fallback == COMBINATION_DESCRIPTION:
         return fallback
     structured = isinstance(raw, dict)
     if structured:
@@ -263,8 +268,7 @@ def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Fin
             source = _anchor_parent(raw, by_id, optional_quote=True)
             if source is not None:
                 inputs.append((raw, source))
-        narrative = proposal.get("finding")
-        _check_finding_fields(narrative)
+        narrative = _normalize_finding(proposal.get("finding"))
         if narrative is None:
             narrative = proposal.get("description", LABELS[label])
             if not has_text(narrative):
@@ -272,6 +276,9 @@ def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Fin
         try:
             anchor = _grounded_anchor(proposal, parent)
             label, fallback = classify(parent, anchor.span, label, aliases)
+            if fallback == COMBINATION_DESCRIPTION:
+                sentence = combination_sentence(parent["context"], anchor.span)
+                anchor = Anchor(anchor.parent, original_quote(sentence, parent["context"]))
             offered = [_grounded_anchor(raw, source) for raw, source in inputs]
             opposite = EVALUATION_CONTRAST.get(label)
             if opposite and settings is None:
@@ -303,7 +310,7 @@ def validate_claims(claims: list, fragments: list[dict], aliases=()) -> list[Fin
                    and f.anchor.span.start <= predicate_start < f.anchor.span.end for f in result):
             result.append(finding)
     if not result and first_rejection is not None:
-        raise ValueError(first_rejection)
+        raise ValueError(f"未提取到可溯源正文证据：{first_rejection}")
     return result
 
 
@@ -491,13 +498,14 @@ def assess_run(source: ContextSource, model: Model, budget: Budget, *, max_expan
         has_support = bool(SUPPORT.intersection(labels))
         if not gap and had_support and not has_support:
             gap = "复判撤回了此前的实质支持判断。"
+        if not gap and not claims:
+            gap = "未提取到可溯源正文证据，引用用途尚未确认。"
         if gap:
             decision = "unknown"
             log("stop", gap, "stopped", "保留未确认状态。", [f"evidence.json#{evidence_id}"], 0)
         else:
             decision = "included" if has_support else "filtered"
-            if not labels:
-                gap = "已核查定位正文，未构成实质性采用、复用、扩展或正面评价。"
+
         def log_author(name, outcome, detail, requests_used):
             log("resolve_author", f"核验候选署名 {name}。", outcome, detail,
                 [f"evidence.json#{evidence_id}"], 0, requests_used=requests_used)

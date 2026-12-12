@@ -338,7 +338,7 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual((assess["outcome"], expand["action"], expand["outcome"]), ("ok", "expand_context", "ok"))
         self.assertIn("6.1 Model Comparison", expand["detail"])
 
-    def test_live_smoke_empty_or_background_mrag_is_filtered(self):
+    def test_live_smoke_only_anchored_background_is_filtered(self):
         doc = read_document(DATA / "contexts.json")
         doc["items"] = doc["items"][1:]
         source = JsonContexts(doc)
@@ -351,10 +351,15 @@ class AssessmentTests(unittest.TestCase):
                 model = Mock(propose=Mock(return_value=result))
                 run = assess_run(source, model, Budget(0, 1))
                 item, = run.evidence["items"]
-                self.assertEqual((item["decision"], item["labels"]), ("filtered", labels))
-                self.assertEqual([e["outcome"] for e in run.events["items"]], ["ok"])
-                if not labels:
-                    self.assertIn("未构成实质性采用、复用、扩展或正面评价", item["assessment"])
+                self.assertEqual(item["labels"], labels)
+                self.assertEqual(item["decision"], "filtered" if labels else "unknown")
+                self.assertEqual([e["outcome"] for e in run.events["items"]],
+                                 ["ok"] if labels else ["ok", "stopped"])
+                if labels:
+                    self.assertTrue(item["fragment_ids"])
+                else:
+                    self.assertEqual(item["fragment_ids"], [])
+                    self.assertIn("未提取到可溯源正文证据", item["assessment"])
 
     def test_live_smoke_reassessment_keeps_valid_findings_after_bad_condition_and_combined_quote(self):
         doc = read_document(DATA / "contexts.json")
@@ -384,7 +389,7 @@ class AssessmentTests(unittest.TestCase):
         for phrase in ("20 Newsgroups", "20 topics", "qualitatively", "occasionally conflated"):
             self.assertIn(phrase, s3["assessment"])
         self.assertNotIn(wrongly_qualified["finding"]["conditions"], s3["assessment"])
-        self.assertEqual(mrag["decision"], "filtered")
+        self.assertEqual((mrag["decision"], mrag["fragment_ids"]), ("unknown", []))
         expand = result.events["items"][1]
         self.assertEqual((expand["action"], expand["outcome"]), ("expand_context", "ok"))
         self.assertEqual(expand["trigger"], "读取更多正文核查引用用途。")
