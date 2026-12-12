@@ -63,6 +63,36 @@ A 与 B 交叉复核身份、版本和正文位置，C 与 D 交叉核验标签�
 | 第 8 至 11 天 | 按开放资料情况扩大到计划范围。交叉抽查正文、分类、知名作者头衔来源和去重统计，保留误判案例与修正说明。 |
 | 第 12 至 14 天 | 用真实输入复跑并归档。完成课程设计 PDF、代码与复现说明、演示幻灯片，准备一条完整案例路径和缓存或录屏。 |
 
+## A 组进度与下一步
+
+2026-12-10，按两篇代表作的 arXiv ID 匿名请求 Semantic Scholar 的 `/paper/{id}/citations`，每篇各取首批 30 条，都返回 HTTP 200 且仍有下一页。对照同日 OpenAlex 归并后的施引列表，按 DOI、arXiv ID 和题名及完整作者序列匹配。这里的增量以本次比对范围为准。 [Semantic Scholar API 文档](https://api.semanticscholar.org/api-docs/graph)
+
+| 代表作 | Semantic Scholar 首批 | 与 OpenAlex 匹配 | OpenAlex 列表未匹配 |
+| --- | ---: | ---: | ---: |
+| FASTopic | 30 | 29 | 1 |
+| AntiLeakBench | 30 | 27 | 3 |
+
+四条增量的 `openAccessPdf` 都为空，但都有 arXiv ID，相应 PDF 入口均返回 PDF 文件头。在现有 OpenAlex 记录的匹配项中，本次抽样未发现新的 Semantic Scholar PDF 入口。四条增量在公开版本中均可回查引文，具体用途交给 B/C 核查。
+
+- FASTopic 的新增样本 MonoTM 在 §5.2 将 FASTopic 用作实验基线，方法与对照位置明确，可优先交给 B 组做补充样本。 [MonoTM v1 正文](https://arxiv.org/html/2609.09575v1#S5.SS2.SSS0.Px2)
+- AntiLeakBench 的三个新增样本均可从正文引用标记回查到对应参考文献。 [ForeSci v3 正文](https://arxiv.org/html/2606.00644v3#S2.SS0.SSS0.Px3) · [数学文本续写评测 v2 正文](https://arxiv.org/html/2605.10810v2#S1) · [OracleProto v2 正文](https://arxiv.org/html/2605.03762v2#S1)
+
+探查的原始响应、逐篇比对和全文入口探测保存在本地 `runs/a-s2-supplement-20261210/`。后续已把补查接入 `retrieve` 并实跑双源检索。新队列各入选一条仅由 Semantic Scholar 找到的候选，FASTopic 的 MonoTM 和 AntiLeakBench 的 OracleProto 均为该目标第一优先。 [B 组当前交接](group-b-handoff.md)
+
+| 顺序 | A 组任务 | 验收 |
+| --- | --- | --- |
+| 1 · 已实现 | 使用同一请求预算接入匿名 Semantic Scholar 补查，处理限流、预算耗尽和 arXiv 查询失败后的 DOI 回退。 | 实跑两篇代表作。离线测试验证限流时仍能输出 OpenAlex 候选，并在 `process.json` 标出未完成的补查。 |
+| 2 · 已实现 | 跨库归并、按 arXiv ID 补全文入口、按范围筛时并重新排序，输出新版接口 v1.0 产物。 | 每篇交接 20 条，论文对键无重复，保留来源。B 组可从新版第 1 条开始核对新增样本。 |
+| 3 · 已实现 | 自动消歧与代表作筛选。将教师公开发表列表与图谱首作者、ORCID（如有）、机构和已核验论文交叉比对。 | 实跑吴小宝老师全流程，并用测试覆盖重名、机构履历、缺失作者 ID 和被错误归到作者档案的论文。 |
+
+### A 组自动筛选验收
+
+使用现有吴小宝老师调查配置运行 `retrieve --discover`。自动模式先核对同名作者，再要求拟入选论文能在交大教师名录或教师公开发表列表按题名定位，检查首作者、正式发表和公开日期。首作者图谱 ID 缺失的已核验论文可用正式 DOI、首作者署名和教师发表列表共同确认。同名候选的身份依据仍不足或出现并列时，程序提示补充证据。
+
+真实运行核对 19 个同名作者档案，选择 `A5011376608`。在 44 条图谱发表记录和核验锚点中，FASTopic 与 AntiLeakBench 满足首轮筛选规则。FASTopic 的缺失首作者 ID 处理已写入 `identity_reason`。两篇代表作各产出 20 条施引候选，供后续正文核查。 [教师名录](https://www.cs.sjtu.edu.cn/jiaoshiml/wuxiaobao.html) · [教师发表列表](https://bobxwu.github.io/publications/)
+
+验收产物包括 [输入](../examples/handoff/a-discovery-20261210/input.json)、[代表作](../examples/handoff/a-discovery-20261210/works.json)、[候选](../examples/handoff/a-discovery-20261210/candidates.json) 和 [过程记录](../examples/handoff/a-discovery-20261210/process.json)。B 组现有双源交接的运行编号另见 [交接说明](group-b-handoff.md)。
+
 ## 最终提交
 
 - 课程设计 PDF 建议正文 6 至 8 页，包含任务与范围、系统设计、运行结果、代表作案例、局限、成员分工和 AI 使用说明。系统报告及证据表可放附录。

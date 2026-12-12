@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "run_id": "fixture-s3",
+  "items": [
+    {
+      "paper": {
+        "work_id": "doi:10.52202/079017-2683",
+        "title": "FASTopic: Pretrained Transformer is a New LDA for Topic Modeling",
+        "ids": {
+          "doi": "10.52202/079017-2683",
+          "arxiv": "2405.17978",
+          "openalex": "W4415796369"
+        },
+        "authors": [
+          {
+            "name": "Xiaobao Wu",
+            "affiliations": ["Shanghai Jiao Tong University"],
+            "ids": {}
+          }
+        ],
+        "publication_year": 2024,
+        "first_public_date": "2024-05-28",
+        "versions": [],
+        "sources": [
+          {
+            "provider": "NeurIPS",
+            "url": "https://proceedings.neurips.cc/paper_files/paper/2024/hash/998f8d8ff2697da2eae5f87143668754-Abstract-Conference.html",
+            "retrieved_at": "2026-12-05T00:00:00Z"
+          }
+        ]
+      },
+      "contributions": ["提出基于预训练文本表示与语义关系重构的主题建模方法"],
+      "selection_reason": "首篇联调代表作，已有公开施引论文可核查",
+      "identity_sources": [
+        {
+          "provider": "上海交通大学教师名录",
+          "url": "https://www.cs.sjtu.edu.cn/jiaoshiml/wuxiaobao.html",
+          "retrieved_at": "2026-12-05T00:00:00Z"
+        }
+      ],
+      "identity_reason": "教师名录与个人主页均列出 FASTopic，署名机构与公开履历一致"
+    }
+  ]
+}

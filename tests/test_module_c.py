@@ -231,7 +231,8 @@ class AssessmentTests(unittest.TestCase):
         malicious = Mock()
         malicious.propose.return_value = {
             "claims": [claim(frag, "resource_reuse", done),
-                       claim(frag, "extension", "extend the benchmark", "已完成扩展")],
+                       claim(frag, "extension", "extend the benchmark",
+                             {"object": "AntiLeak-Bench", "metric": "扩展", "direction": "已完成扩展"})],
             "expand_section": None, "reason": ""}
         for model in (OfflineModel(), malicious):
             with self.subTest(model=type(model).__name__):
@@ -289,7 +290,8 @@ class AssessmentTests(unittest.TestCase):
             else:
                 # Supply explicit experimental anchors as required by the public model prompt.
                 findings = [claim(frags[0], "baseline_comparison", frags[0]["context"]),
-                            claim(frags[1], "explicit_praise", "contained less noise", "噪声较少"),
+                            claim(frags[1], "explicit_praise", "contained less noise",
+                                  {"object": "FASTopic", "metric": "噪声", "direction": "较少"}),
                             claim(frags[1], "criticism", "occasionally conflated two conceptually distinct topics")]
                 for finding in findings[1:]:
                     finding["conditions"] = [dict(fragment_id=frags[1]["fragment_id"],
@@ -336,7 +338,7 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual((assess["outcome"], expand["action"], expand["outcome"]), ("ok", "expand_context", "ok"))
         self.assertIn("6.1 Model Comparison", expand["detail"])
 
-    def test_live_smoke_empty_or_background_mrag_is_filtered(self):
+    def test_live_smoke_only_anchored_background_is_filtered(self):
         doc = read_document(DATA / "contexts.json")
         doc["items"] = doc["items"][1:]
         source = JsonContexts(doc)
@@ -349,10 +351,15 @@ class AssessmentTests(unittest.TestCase):
                 model = Mock(propose=Mock(return_value=result))
                 run = assess_run(source, model, Budget(0, 1))
                 item, = run.evidence["items"]
-                self.assertEqual((item["decision"], item["labels"]), ("filtered", labels))
-                self.assertEqual([e["outcome"] for e in run.events["items"]], ["ok"])
-                if not labels:
-                    self.assertIn("未构成实质性采用、复用、扩展或正面评价", item["assessment"])
+                self.assertEqual(item["labels"], labels)
+                self.assertEqual(item["decision"], "filtered" if labels else "unknown")
+                self.assertEqual([e["outcome"] for e in run.events["items"]],
+                                 ["ok"] if labels else ["ok", "stopped"])
+                if labels:
+                    self.assertTrue(item["fragment_ids"])
+                else:
+                    self.assertEqual(item["fragment_ids"], [])
+                    self.assertIn("未提取到可溯源正文证据", item["assessment"])
 
     def test_live_smoke_reassessment_keeps_valid_findings_after_bad_condition_and_combined_quote(self):
         doc = read_document(DATA / "contexts.json")
@@ -362,7 +369,9 @@ class AssessmentTests(unittest.TestCase):
         setting = {"fragment_id": comparison["fragment_id"], "locator": comparison["locator"],
                    "quote": "we will focus on the models (among those evaluated above) which "
                             "extract 20 topics from the 20 Newsgroups dataset"}
-        wrongly_qualified = dict(first, conditions=[setting], finding="将20个主题用于所有基线比较")
+        wrongly_qualified = dict(first, conditions=[setting],
+                                 finding={"object": "FASTopic", "metric": "主题数", "direction": "20",
+                                          "conditions": "将20个主题用于所有基线比较"})
         combined = claim(comparison, "explicit_praise",
                          "FASTopic’s topics were even more informative, and contained less noise, "
                          "but occasionally conflated two conceptually distinct topics into one.")
@@ -379,8 +388,8 @@ class AssessmentTests(unittest.TestCase):
                          ("included", ["baseline_comparison", "explicit_praise", "criticism"]))
         for phrase in ("20 Newsgroups", "20 topics", "qualitatively", "occasionally conflated"):
             self.assertIn(phrase, s3["assessment"])
-        self.assertNotIn(wrongly_qualified["finding"], s3["assessment"])
-        self.assertEqual(mrag["decision"], "filtered")
+        self.assertNotIn(wrongly_qualified["finding"]["conditions"], s3["assessment"])
+        self.assertEqual((mrag["decision"], mrag["fragment_ids"]), ("unknown", []))
         expand = result.events["items"][1]
         self.assertEqual((expand["action"], expand["outcome"]), ("expand_context", "ok"))
         self.assertEqual(expand["trigger"], "读取更多正文核查引用用途。")

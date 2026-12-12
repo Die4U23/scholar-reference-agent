@@ -1,0 +1,42 @@
+{
+  "scholar_name": "Xiaobao Wu",
+  "affiliation_aliases": [
+    "Shanghai Jiao Tong University",
+    "Nanyang Technological University",
+    "University of California, Santa Barbara"
+  ],
+  "publication_pages": [
+    {"provider": "sjtu", "url": "https://www.cs.sjtu.edu.cn/jiaoshiml/wuxiaobao.html"},
+    {"provider": "personal_homepage", "url": "https://bobxwu.github.io/publications/"}
+  ],
+  "identity_sources": [
+    {"provider": "sjtu", "url": "https://www.cs.sjtu.edu.cn/jiaoshiml/wuxiaobao.html", "retrieved_at": "2026-12-10T10:11:51Z"},
+    {"provider": "personal_homepage", "url": "https://bobxwu.github.io/", "retrieved_at": "2026-12-10T10:11:52Z"}
+  ],
+  "seeds": {
+    "doi:10.52202/079017-2683": {
+      "publication_year": 2024,
+      "first_public_date": "2024-05-28",
+      "sources": [
+        {"provider": "neurips", "url": "https://proceedings.neurips.cc/paper_files/paper/2024/hash/998f8d8ff2697da2eae5f87143668754-Abstract-Conference.html", "retrieved_at": "2026-12-10T10:11:52Z"},
+        {"provider": "arxiv", "url": "https://arxiv.org/abs/2405.17978", "retrieved_at": "2026-12-10T10:11:52Z"}
+      ],
+      "published_pdf": "https://papers.neurips.cc/paper_files/paper/2024/file/998f8d8ff2697da2eae5f87143668754-Paper-Conference.pdf",
+      "contributions": ["通过双重语义关系重构，从预训练文档表示、主题向量和词向量学习主题。", "使用嵌入传输计划约束文档、主题和词之间的语义关系。"],
+      "selection_reason": "吴小宝老师一作的神经主题建模方法论文，有正式全文和公开实验施引样本，作为首篇联调对象。",
+      "keywords": ["topic model", "topic analysis", "topic discovery", "topic representation", "semantic signal separation"]
+    },
+    "doi:10.18653/v1/2025.acl-long.901": {
+      "publication_year": 2025,
+      "first_public_date": "2024-12-18",
+      "sources": [
+        {"provider": "acl_anthology", "url": "https://aclanthology.org/2025.acl-long.901/", "retrieved_at": "2026-12-10T10:11:52Z"},
+        {"provider": "arxiv", "url": "https://arxiv.org/abs/2412.13670", "retrieved_at": "2026-12-10T10:11:52Z"}
+      ],
+      "published_pdf": "https://aclanthology.org/2025.acl-long.901.pdf",
+      "contributions": ["利用时间截断后出现的新知识构造大模型评测问题和支持文档。", "自动化构建与更新评测集，以缓解评测数据污染。"],
+      "selection_reason": "吴小宝老师一作的大模型评测论文，具有正式全文和公开施引记录，可检验引用预印本时的版本归并。",
+      "keywords": ["contamination", "dynamic benchmark", "temporal", "time-sensitive", "rulearena"]
+    }
+  }
+}

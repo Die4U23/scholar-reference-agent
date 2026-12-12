@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "run_id": "a-openalex-20261210-v1",
+  "items": [
+    {
+      "event_id": "A001",
+      "timestamp": "2026-12-10T10:13:35Z",
+      "stage": "search",
+      "target_work_id": "doi:10.52202/079017-2683",
+      "citing_work_id": null,
+      "action": "retrieval_finished",
+      "trigger": "已核验代表作输入",
+      "outcome": "ok",
+      "detail": "仅运行匿名 OpenAlex 后续施引检索，使用普通分页。输出 20 篇候选。",
+      "artifact_refs": [
+        "works.json#doi:10.52202/079017-2683",
+        "candidates.json#doi:10.52202/079017-2683"
+      ],
+      "metrics": {
+        "retrieved_count": 113,
+        "unique_count": 111,
+        "excluded_count": 2
+      },
+      "budget_remaining": {
+        "requests": 96,
+        "model_calls": 30
+      }
+    },
+    {
+      "event_id": "A002",
+      "timestamp": "2026-12-10T10:13:38Z",
+      "stage": "search",
+      "target_work_id": "doi:10.18653/v1/2025.acl-long.901",
+      "citing_work_id": null,
+      "action": "retrieval_finished",
+      "trigger": "已核验代表作输入",
+      "outcome": "ok",
+      "detail": "仅运行匿名 OpenAlex 后续施引检索，使用普通分页。输出 20 篇候选。",
+      "artifact_refs": [
+        "works.json#doi:10.18653/v1/2025.acl-long.901",
+        "candidates.json#doi:10.18653/v1/2025.acl-long.901"
+      ],
+      "metrics": {
+        "retrieved_count": 71,
+        "unique_count": 70,
+        "excluded_count": 1
+      },
+      "budget_remaining": {
+        "requests": 93,
+        "model_calls": 30
+      }
+    }
+  ]
+}

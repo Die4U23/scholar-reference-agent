@@ -28,17 +28,24 @@ class Model(Protocol):
 
 
 def claim(fragment: dict, label: str, quote: str | None = None,
-          finding: str | dict | None = None) -> dict:
+          finding: dict | None = None) -> dict:
     return {"fragment_id": fragment["fragment_id"], "locator": fragment["locator"],
             "quote": fragment["quote"] if quote is None else quote,
-            "label": label, "finding": finding or LABELS[label], "conditions": []}
+            "label": label, "finding": finding, "conditions": []}
+
+
+def archived_claim(raw: dict) -> dict:
+    """Migrate free-text findings only when replaying pre-structured model responses."""
+    if isinstance(raw.get("finding"), str):
+        return dict(raw, finding=None, description=raw["finding"])
+    return raw
 
 
 class OfflineModel:
     """Deterministic extractive adapter. Classify only local, grounded observations."""
 
     def propose(self, paper_pair, fragments, sections):
-        from .offline import linked_settings, settings
+        from .offline import background_anchor, linked_settings, settings
         from .semantics import candidate_claims
 
         claims = []
@@ -49,6 +56,11 @@ class OfflineModel:
                 if label in {"explicit_praise", "criticism"}:
                     item["conditions"] = linked_settings(frag, span, candidates, fragments)
                 claims.append(item)
+        if not claims:
+            anchor = background_anchor(fragments)
+            if anchor:
+                frag, quote = anchor
+                claims.append(claim(frag, "background_mention", quote))
         # The common assessment policy selects follow-up sections from these findings.
         return {"claims": claims, "expand_section": None, "reason": ""}
 
@@ -99,15 +111,30 @@ class OpenAICompatibleModel:
             "Return a JSON object with claims (array), expand_section (null or one supplied "
             "section title), and reason (string, nonempty for expansion). For EACH distinct "
             "finding select a short verbatim substring of the supplied context as quote. "
-            "One paragraph may support several claims. Copy its fragment_id and locator. "
-            "Add label, finding and conditions (array of anchors, each with fragment_id, "
-            "locator and verbatim quote). Each claim quote must cover the governing clause "
-            "or complete predicate. For a baseline list, quote the whole governing clause "
+            "Every claim quote MUST stay within one sentence. If two sentences in the same "
+            "fragment praise the target or describe limitations, split them into two claims "
+            "with independent quotes. Never concatenate sentences. "
+            "One paragraph may support several claims. Copy its fragment_id and its locator "
+            "JSON object exactly for every claim and condition, including null fields. Example: "
+            '{"page": 2, "section": null, "paragraph": null}. Never use a string like "p.2". '
+            "Add label, finding and conditions. Use conditions: [] when there is no explicit "
+            "experimental setting in the source. Each condition must contain the exact keys "
+            "fragment_id, locator (the full JSON object), and quote (nonempty verbatim text). "
+            "Do not omit quote, use another key for it, or set it to null or blank. "
+            "Quote independent experimental settings in conditions. Do not repeat the full claim quote. "
+            "Copy each quote directly from the input, preserving "
+            "PDF hyphenation such as signifi-cant. Do not propose bare numerical snippets or "
+            "table rows as baseline_comparison or evaluation claims. Each claim quote must cover "
+            "the governing clause or complete predicate. For a baseline list, quote the whole governing clause "
             "verbatim, for example 'The methods compared as baselines were MethodX and MethodY' "
             "when that sentence occurs in the input. Include its verb and the target. "
-            "For finding, give either a concise Chinese "
-            "description or an object with object (exact target name), metric and direction "
-            "(Chinese), and optional conditions (Chinese). Translate only what these source "
+            'Default to "finding": null, especially for qualitative praise, background, '
+            "baseline lists and combinations. A partial finding invalidates the entire response. "
+            "Only supply a finding object for a measured result with ALL THREE nonempty strings: "
+            "object (exact target name), metric and direction (Chinese). If any is missing, "
+            'blank or null, set the WHOLE "finding" to null. Optional finding.conditions is '
+            "a Chinese string or null; claim-level conditions is always an anchor array. "
+            "Translate only what these source "
             "anchors support. Preserve the measured object, metric, magnitude, unit, direction, "
             "and limits. Omit unsupported details. Credit observations to the citing team. "
             "Include experimental settings when the anchor establishes that the "
@@ -120,7 +147,21 @@ class OpenAICompatibleModel:
             "after each read, including still-supported earlier claims and withdrawing "
             "or revising earlier claims when warranted. "
             "Use separate claims and exact clauses for a positive observation and its "
-            "criticism, even when both occur in the same sentence. Allowed labels: "
+            "criticism, even when both occur in the same sentence. "
+            "Explicit praise includes 'MethodX (Author, 2024), a state-of-the-art model', "
+            "'the optimal model MethodX', 'cutting-edge models such as MethodY and MethodX', "
+            "strong models, good results, excelling in a task or covering diverse concepts. "
+            "Quote the name, attribution and evaluation together. Keep praise even if another "
+            "system outperforms MethodX; also report that comparison as baseline_comparison. "
+            "Design intentions alone are not praise. For experimental prose reporting a tested "
+            "combination such as MethodX + ModuleY, prioritize method_adoption or extension. "
+            "Never report only criticism when the combination was tested. Quote the experimental "
+            "sentence including any decline. Preserve the lower score in an anchored condition "
+            "or separate criticism when supported. Do not credit combined scores to MethodX alone. "
+            "Ignore metric tables, symbol strings and unanchored pronouns. "
+            "For a located paper with only background or explanatory prose, you MUST return "
+            "at least one background_mention with a verbatim target sentence and full locator. "
+            "Use empty claims only for unreadable evidence. Use finding: null if unsure. Allowed labels: "
             + json.dumps(LABELS, ensure_ascii=False)
             + ". Assess all visible evidence, including caveats. A baseline is comparison. "
               "If the read text supports only baseline_comparison or background_mention and "
@@ -132,8 +173,12 @@ class OpenAICompatibleModel:
               "whole 'We could extend our dataset with questions from ...' clause including "
               "the target citation when present. Use background_mention instead of empty claims, "
               "extension, or resource_reuse for such future plans. "
+              "For a group of parallel citations, quote the clause and complete citation group "
+              "as background_mention; do not assign a shared or ambiguous assessment to one work. "
               "Give no claim for uncertain or ambiguously attributed evidence. Identify the "
-              "target work in the local claim. Never infer an individual author's endorsement."
+              "target work in the local claim. Never infer an individual author's endorsement. "
+              "Final check: do not use the observation itself as a condition. For example, an appositive "
+              'rating requires "finding": null, "conditions": [], not null fields inside an object.'
         )
         content = {"target_work_id": paper_pair[0], "citing_work_id": paper_pair[1],
                    "fragments": fragments, "available_sections": sections}
@@ -172,8 +217,7 @@ class OpenAICompatibleModel:
                 or not isinstance(proposal["expand_section"], (str, type(None)))
                 or not isinstance(proposal.get("reason"), str)
                 or not all(isinstance(c, dict) and isinstance(c.get("conditions"), list)
-                           and (isinstance(c.get("finding"), dict)
-                                or isinstance(c.get("finding"), str) and c["finding"].strip())
+                           and "description" not in c
                            and {"fragment_id", "quote", "locator", "label"} <= c.keys()
                            for c in proposal["claims"])):
             raise ValueError("Missing or invalid assessment proposal fields")

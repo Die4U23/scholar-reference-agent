@@ -3,7 +3,23 @@
 import re
 
 from .contexts import original_quote
-from .semantics import condition_applies
+from .semantics import SENTENCES, classify, condition_applies
+
+
+def background_anchor(fragments):
+    """Find one uniquely locatable sentence when no stronger predicate was found."""
+    for frag in fragments:
+        text = frag["context"]
+        for sentence in SENTENCES.split(text):
+            if not sentence.strip():
+                continue
+            try:
+                span = original_quote(sentence, text)
+                label, _ = classify(frag, span, "background_mention")
+            except ValueError:
+                continue
+            if label == "background_mention":
+                return frag, span.exact_text
 
 
 # Sampling population, study design, acquisition setting, and operating task.
